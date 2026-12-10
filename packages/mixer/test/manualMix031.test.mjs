@@ -412,13 +412,25 @@ describe('TrackTransitionController manual mix (tech §2.5)', () => {
     });
 
     it('jump: the new tempo from T, whatever the fader', async () => {
-      const t = setupController({ programs, settings: { tempo: 'jump', snap: 4 } });
+      // 0.58 is within AUTO_GLIDE_RATIO of 0.5, so Jump stays a jump
+      const near = { A: { pattern: NEW, cps: 0.58 } };
+      const t = setupController({ programs: near, settings: { tempo: 'jump', snap: 4 } });
       await begin(t);
       t.controller.setManualProgress(0.1);
       await untilCycle(t.sch, 11.9);
       expect(t.sch.cps).toBe(0.5);
       await untilCycle(t.sch, 12.1);
-      expect(t.sch.cps).toBe(0.7);
+      expect(t.sch.cps).toBe(0.58);
+    });
+
+    it('jump with a big gap (0.5 → 0.7) glides with the fader instead', async () => {
+      const t = setupController({ programs, settings: { tempo: 'jump', snap: 4 } });
+      await begin(t);
+      await untilCycle(t.sch, 12.1);
+      t.controller.setManualProgress(0.5);
+      await vi.advanceTimersByTimeAsync(60);
+      expect(t.sch.cps).toBeGreaterThan(0.5);
+      expect(t.sch.cps).toBeLessThan(0.7);
     });
 
     it('keep holds the old tempo through the mix and after it; match glides after completion', async () => {

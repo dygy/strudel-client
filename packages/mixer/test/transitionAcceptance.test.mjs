@@ -551,7 +551,10 @@ const at = (cps, p) => `(setcps(${cps}), ${numbered(p)})`;
 /** Notes queried before a tempo change at `c` may already be scheduled: judge from `c + EDGE`. */
 const EDGE = 0.25;
 
-/** Record every tempo change the Cyclist applies (the controller's wrappers call through to it). */
+/**
+ * Record every tempo change the Cyclist applies (the controller's wrappers call through to it): a
+ * setCps at the cycle it is called, a jump scheduled with setCpsAt at the cycle where it lands.
+ */
 function logCps(env) {
   const sch = env.r.scheduler;
   const log = [];
@@ -559,6 +562,11 @@ function logCps(env) {
   sch.setCps = function (cps) {
     log.push([sch.now(), cps ?? CPS_120]);
     return original.call(sch, cps);
+  };
+  const originalAt = sch.setCpsAt;
+  sch.setCpsAt = function (cps, cycle) {
+    if (cps > 0) log.push([cycle, cps]);
+    return originalAt.call(sch, cps, cycle);
   };
   return log;
 }
@@ -822,7 +830,7 @@ describe('spec 027 §2.2: the Tempo choice, heard through the real Cyclist (120 
     expect(log).toEqual([]);
   });
 
-  it('negative: the same two switches under Jump end at 90', async () => {
+  it('negative: the same two switches under Jump end at 90 (140 → 90 is a big gap: it glides there)', async () => {
     const env = realSetup();
     const first = await startSwitch(env, at(CPS_140, 'n'), { type: 'crossfade', length: 1, tempo: 'jump' });
     await untilCycle(env, first.end + 1);
@@ -833,7 +841,7 @@ describe('spec 027 §2.2: the Tempo choice, heard through the real Cyclist (120 
     await untilCycle(env, end + 3);
     await second;
     env.r.stop();
-    expect(cpsOf(between(named(env.played, 'c'), end, end + 3))).toEqual([CPS_90]);
+    expect(cpsOf(between(named(env.played, 'c'), end + EDGE, end + 3))).toEqual([CPS_90]);
   });
 
   it('Keep set tempo: a hot swap with only a note changed (code still 140) stays at 120; a change to 150 applies at once', async () => {

@@ -41,6 +41,24 @@ const OFF_GRID = 1 / 16;
 export const GLIDE_STEPS_PER_CYCLE = 16;
 /** A volume restore never jumps: it ramps over this many seconds. */
 export const RESTORE_RAMP = 0.08;
+/**
+ * Jump with an overlapping type glides instead when the tempos differ by more than this ratio
+ * (faster / slower): both tracks are heard together, and a jump that big sounds like a stumble.
+ */
+export const AUTO_GLIDE_RATIO = 1.2;
+
+/**
+ * Whether a Jump transition glides instead: only for the overlapping types (Dip changes the tempo
+ * in silence; Cut, Off and Echo-out never play both tracks together) and a gap above AUTO_GLIDE_RATIO.
+ * @param {{tempo: string, buildType: string, oldCps: number, newCps: number}} plan
+ */
+export function autoGlides({ tempo, buildType, oldCps, newCps }) {
+  if (tempo !== 'jump' || !isOverlapping(buildType) || !(oldCps > 0) || !(newCps > 0)) {
+    return false;
+  }
+  return Math.max(oldCps, newCps) / Math.min(oldCps, newCps) > AUTO_GLIDE_RATIO;
+}
+
 /** The tempo a track runs at when its code sets none (matches the restart path's reset). */
 export const DEFAULT_CPS = 0.5;
 /** Match loudness: the old track is measured over this many seconds before T... */
@@ -703,9 +721,11 @@ export class TrackTransitionController {
 
       const a = this.active;
       a.newCps = capture.recorded ?? DEFAULT_CPS;
+      a.autoGlide = this._autoGlides(a);
       a.glideFrom = a.oldCps;
       a.glideStart = a.T;
       this._holdTempo(a);
+      this._scheduleTempoJump(a);
       if (a.buildType === 'dip') {
         this._scheduleDip(a);
       }
@@ -810,6 +830,45 @@ export class TrackTransitionController {
       a.glideStart = Math.min(now, a.end);
     }
     a.newCps = cps;
+    if (a.phase !== 'running') {
+      a.autoGlide = this._autoGlides(a); // once running, a glide or jump is not switched mid-way
+    }
+    // Moves (or cancels) a scheduled jump that hasn't landed yet: before T, and for Dip until T+L.
+    this._scheduleTempoJump(a);
+  }
+
+  _autoGlides(a) {
+    return (
+      a.type !== 'off' &&
+      autoGlides({ tempo: a.settings.tempo, buildType: a.buildType, oldCps: a.oldCps, newCps: a.newCps })
+    );
+  }
+
+  /**
+   * A tempo jump lands exactly on its cycle (T, or T+L for Dip) through the scheduler's setCpsAt,
+   * instead of whenever the next tick after T runs: the clock has queried ahead by then, so the jump
+   * landed up to a beat late and one beat came off the grid. Without setCpsAt (NeoCyclist), the
+   * tempo plan applies it at T as before.
+   */
+  _scheduleTempoJump(a) {
+    const scheduler = this.scheduler;
+    if (typeof scheduler?.setCpsAt !== 'function' || a.manual) {
+      return;
+    }
+    const mode = this._tempoMode(a);
+    const jumps = mode !== 'match' && mode !== 'keep' && !(mode === 'glide' && isOverlapping(a.buildType));
+    const at = a.buildType === 'dip' ? a.T + a.L : a.T;
+    if (!jumps || this._now() >= at) {
+      if (a.scheduledCps !== undefined) {
+        scheduler.setCpsAt(undefined); // the plan changed: no scheduled jump any more
+        a.scheduledCps = undefined;
+        a.lastCps = scheduler.cps;
+      }
+      return;
+    }
+    scheduler.setCpsAt(a.newCps, at);
+    a.scheduledCps = a.newCps;
+    a.lastCps = a.newCps; // the plan's own set at T is then a no-op
   }
 
   /**
@@ -840,7 +899,10 @@ export class TrackTransitionController {
 
   /** The tempo choice in force for this transition (Off has no modifiers: it jumps). */
   _tempoMode(a) {
-    return a.type === 'off' ? 'jump' : a.settings.tempo;
+    if (a.type === 'off') {
+      return 'jump';
+    }
+    return a.settings.tempo === 'jump' && a.autoGlide ? 'glide' : a.settings.tempo;
   }
 
   /** Match and Keep play the whole transition at the old tempo. */

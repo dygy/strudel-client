@@ -330,12 +330,13 @@ describe('the new code’s tempo is captured, not applied, during evaluate', () 
   });
 
   it('the captured tempo is applied at T, not before', async () => {
-    const { controller, sch } = setup({ programs: { A: { pattern: NEW, cps: 0.7 } }, settings: { snap: 4 } });
+    // 0.58 is within AUTO_GLIDE_RATIO of 0.5, so Jump stays a jump
+    const { controller, sch } = setup({ programs: { A: { pattern: NEW, cps: 0.58 } }, settings: { snap: 4 } });
     controller.switchTo('A');
     await untilCycle(sch, 11.9);
     expect(sch.cps).toBe(CPS_120);
     await untilCycle(sch, 12.1);
-    expect(sch.cps).toBe(0.7);
+    expect(sch.cps).toBe(0.58);
     expect(sch.cpsLog[0][0]).toBeGreaterThanOrEqual(12);
   });
 
@@ -730,7 +731,7 @@ describe('tempo plan', () => {
   it('works with a NeoCyclist-shaped scheduler (setCps is a message, applied later)', async () => {
     const { controller, sch } = setup({
       neo: true,
-      programs: { A: { pattern: NEW, cps: 0.7, loadMs: 100 } },
+      programs: { A: { pattern: NEW, cps: 0.58, loadMs: 100 } },
       settings: { type: 'crossfade', length: 1 },
     });
     const done = controller.switchTo('A');
@@ -738,8 +739,8 @@ describe('tempo plan', () => {
     expect(sch.messages).toEqual([]); // captured during evaluate
     await untilCycle(sch, 11.5);
     await expect(done).resolves.toMatchObject({ type: 'crossfade' });
-    expect(sch.messages).toEqual([['cpschange', 0.7]]);
-    expect(sch.cps).toBe(0.7);
+    expect(sch.messages).toEqual([['cpschange', 0.58]]);
+    expect(sch.cps).toBe(0.58);
     expect(names(sch.pattern, 10, 10.25)).toEqual(['new']);
   });
 });
@@ -842,9 +843,10 @@ describe('re-evaluating the incoming track during a transition (Ctrl+Enter, not 
     expect(sch.cps).toBe(CPS_70); // nothing overwrites it after the end
   });
 
-  it('while the switch waits for T (glide off): the old tempo holds until T, then 70', async () => {
+  it('while the switch waits for T (glide off): the old tempo holds until T, then the re-evaluated one', async () => {
+    const CPS_110 = 110 / 60 / 4; // within AUTO_GLIDE_RATIO of 120: Jump stays a jump
     const { controller, sch, repl } = setup({
-      programs: { A: { pattern: NEW, cps: CPS_140 }, A2: { pattern: NEW, cps: CPS_70 } },
+      programs: { A: { pattern: NEW, cps: CPS_140 }, A2: { pattern: NEW, cps: CPS_110 } },
       settings: { type: 'crossfade', length: 2, snap: 4 },
     });
     const done = controller.switchTo('A');
@@ -854,11 +856,11 @@ describe('re-evaluating the incoming track during a transition (Ctrl+Enter, not 
     await untilCycle(sch, 11.95);
     expect(sch.cps).toBe(CPS_120);
     await untilCycle(sch, 12.1);
-    expect(sch.cps).toBe(CPS_70);
+    expect(sch.cps).toBe(CPS_110);
     await untilCycle(sch, 14.2);
     await done;
-    expect(sch.cps).toBe(CPS_70);
-    expect(sch.cpsLog.map(([, v]) => v)).toEqual([CPS_70]);
+    expect(sch.cps).toBe(CPS_110);
+    expect(sch.cpsLog.map(([, v]) => v)).toEqual([CPS_110]);
   });
 
   it('a re-evaluate without setcps keeps the planned tempo', async () => {

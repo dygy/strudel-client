@@ -46,7 +46,26 @@ export class Cyclist {
         try {
           const begin = this.lastEnd;
           this.lastBegin = begin;
-          const end = this.num_cycles_at_cps_change + num_cycles_since_cps_change;
+          let end = this.num_cycles_at_cps_change + num_cycles_since_cps_change;
+          // Fork (strudel-client): a tempo change scheduled with setCpsAt lands exactly on its cycle.
+          // The window is split there: [begin, at) keeps the old tempo, [at, end) uses the new one.
+          let windows = [[begin, end, this.cps, this.num_cycles_at_cps_change, this.seconds_at_cps_change]];
+          const pending = this.pendingCps;
+          if (pending && pending.cycle < end) {
+            this.pendingCps = undefined;
+            const at = Math.max(pending.cycle, begin);
+            const secondsAt = (at - this.num_cycles_at_cps_change) / this.cps + this.seconds_at_cps_change;
+            const oldWindow = [begin, at, this.cps, this.num_cycles_at_cps_change, this.seconds_at_cps_change];
+            this.cps = pending.cps;
+            // Anchor the new tempo line at this tick's phase, so the next ticks continue it unchanged.
+            this.num_cycles_at_cps_change = at - (secondsAt - phase) * this.cps;
+            this.seconds_at_cps_change = phase;
+            this.num_ticks_since_cps_change = 1;
+            end = this.num_cycles_at_cps_change + duration * this.cps;
+            // Every window carries its own tempo line: a `.cps()` hap in the first one may change
+            // this.cps before the second is queried.
+            windows = [oldWindow, [at, end, this.cps, this.num_cycles_at_cps_change, this.seconds_at_cps_change]];
+          }
           this.lastEnd = end;
           this.lastTick = phase;
 
@@ -56,25 +75,11 @@ export class Cyclist {
             return;
           }
 
-          // query the pattern for events
-          const haps = this.pattern.queryArc(begin, end, { _cps: this.cps, cyclist: 'cyclist' });
-
-          haps.forEach((hap) => {
-            if (hap.hasOnset()) {
-              const targetTime =
-                (hap.whole.begin - this.num_cycles_at_cps_change) / this.cps + this.seconds_at_cps_change + latency;
-              const duration = hap.duration / this.cps;
-              // the following line is dumb and only here for backwards compatibility
-              // see https://codeberg.org/uzu/strudel/pulls/1004
-              const deadline = targetTime - phase;
-              // this onTrigger has another signature
-              onTrigger?.(hap, deadline, duration, this.cps, targetTime);
-              if (hap.value.cps !== undefined && this.cps != hap.value.cps) {
-                this.cps = hap.value.cps;
-                this.num_ticks_since_cps_change = 0;
-              }
+          for (const [from, to, cps, cyclesAt, secondsAt] of windows) {
+            if (to > from) {
+              this._queryWindow(from, to, cps, cyclesAt, secondsAt, phase, latency, onTrigger);
             }
-          });
+          }
         } catch (e) {
           errorLogger(e);
           onError?.(e);
@@ -86,6 +91,26 @@ export class Cyclist {
       setInterval,
       clearInterval,
     );
+  }
+  _queryWindow(begin, end, cps, cyclesAt, secondsAt, phase, latency, onTrigger) {
+    // query the pattern for events
+    const haps = this.pattern.queryArc(begin, end, { _cps: cps, cyclist: 'cyclist' });
+
+    haps.forEach((hap) => {
+      if (hap.hasOnset()) {
+        const targetTime = (hap.whole.begin - cyclesAt) / cps + secondsAt + latency;
+        const duration = hap.duration / cps;
+        // the following line is dumb and only here for backwards compatibility
+        // see https://codeberg.org/uzu/strudel/pulls/1004
+        const deadline = targetTime - phase;
+        // this onTrigger has another signature
+        onTrigger?.(hap, deadline, duration, cps, targetTime);
+        if (hap.value.cps !== undefined && this.cps != hap.value.cps) {
+          this.cps = hap.value.cps;
+          this.num_ticks_since_cps_change = 0;
+        }
+      }
+    });
   }
   now() {
     if (!this.started) {
@@ -118,6 +143,7 @@ export class Cyclist {
     logger('[cyclist] stop');
     this.clock.stop();
     this.lastEnd = 0;
+    this.pendingCps = undefined;
     this.setStarted(false);
   }
   async setPattern(pat, autostart = false) {
@@ -127,11 +153,25 @@ export class Cyclist {
     }
   }
   setCps(cps = 0.5) {
+    this.pendingCps = undefined; // an immediate change replaces a scheduled one
     if (this.cps === cps) {
       return;
     }
     this.cps = cps;
     this.num_ticks_since_cps_change = 0;
+  }
+  /**
+   * Fork addition (strudel-client): change the tempo exactly at cycle `cycle` instead of at the
+   * next tick. Haps before `cycle` keep the current tempo, haps from `cycle` on get the new one,
+   * even when the clock queries a window that spans the cycle. A cycle that has already been
+   * queried changes the tempo at the next tick, as setCps does. A later setCps or setCpsAt
+   * replaces it; without a valid tempo and cycle it only cancels the scheduled change.
+   *
+   * @param {number} cps the new tempo, in cycles per second
+   * @param {number} cycle the cycle where it starts
+   */
+  setCpsAt(cps, cycle) {
+    this.pendingCps = cps > 0 && Number.isFinite(cycle) ? { cps, cycle } : undefined;
   }
   log(begin, end, haps) {
     const onsets = haps.filter((h) => h.hasOnset());

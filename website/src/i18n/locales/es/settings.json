@@ -124,7 +124,7 @@
   "transitionTempoGlide": "Deslizar durante",
   "transitionTempoMatch": "Igualar y luego deslizar",
   "transitionTempoKeep": "Mantener el tempo del set",
-  "transitionTempoJumpDescription": "El nuevo tempo se aplica en cuanto empieza la transición.",
+  "transitionTempoJumpDescription": "El nuevo tempo se aplica en cuanto empieza la transición. Si los tempos difieren más de un 20 %, una transición en la que suenan ambas pistas cambia el tempo de forma gradual.",
   "transitionTempoGlideDescription": "El tempo pasa del de la pista anterior al de la nueva durante la transición.",
   "transitionTempoMatchDescription": "Ambas suenan al tempo anterior; después la nueva pista pasa al suyo.",
   "transitionTempoKeepDescription": "La nueva pista suena al tempo de la anterior y se queda en él.",

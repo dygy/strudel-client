@@ -124,7 +124,7 @@
   "transitionTempoGlide": "Клизање током",
   "transitionTempoMatch": "Усклади, па клизај",
   "transitionTempoKeep": "Задржи темпо сета",
-  "transitionTempoJumpDescription": "Нови темпо важи чим прелаз почне.",
+  "transitionTempoJumpDescription": "Нови темпо важи чим прелаз почне. Ако се темпа разликују више од 20%, прелаз у ком се обе нумере чују заједно постепено мења темпо.",
   "transitionTempoGlideDescription": "Темпо прелази са старе нумере на нову током прелаза.",
   "transitionTempoMatchDescription": "Обе свирају старим темпом; затим нова нумера прелази на свој.",
   "transitionTempoKeepDescription": "Нова нумера свира темпом старе и остаје на њему.",

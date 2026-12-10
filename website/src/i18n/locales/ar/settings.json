@@ -124,7 +124,7 @@
   "transitionTempoGlide": "انزلاق أثناء الانتقال",
   "transitionTempoMatch": "مطابقة ثم انزلاق",
   "transitionTempoKeep": "الحفاظ على إيقاع المجموعة",
-  "transitionTempoJumpDescription": "يُطبَّق الإيقاع الجديد بمجرد بدء الانتقال.",
+  "transitionTempoJumpDescription": "يُطبَّق الإيقاع الجديد بمجرد بدء الانتقال. إذا اختلف الإيقاعان بأكثر من 20%، فإن الانتقال الذي يُسمع فيه المقطعان معًا يغيّر الإيقاع تدريجيًا.",
   "transitionTempoGlideDescription": "ينتقل الإيقاع من إيقاع المقطع القديم إلى إيقاع الجديد أثناء الانتقال.",
   "transitionTempoMatchDescription": "يُعزف كلاهما بالإيقاع القديم؛ ثم ينتقل المقطع الجديد إلى إيقاعه.",
   "transitionTempoKeepDescription": "يُعزف المقطع الجديد بإيقاع المقطع القديم ويبقى عليه.",

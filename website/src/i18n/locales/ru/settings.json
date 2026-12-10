@@ -124,7 +124,7 @@
   "transitionTempoGlide": "Плавно во время",
   "transitionTempoMatch": "Подстроить, затем плавно",
   "transitionTempoKeep": "Держать темп сета",
-  "transitionTempoJumpDescription": "Новый темп применяется сразу, как только начинается переход.",
+  "transitionTempoJumpDescription": "Новый темп применяется сразу, как только начинается переход. Если темпы отличаются больше чем на 20%, переход, где звучат оба трека, плавно меняет темп.",
   "transitionTempoGlideDescription": "Темп плавно меняется от старого трека к новому во время перехода.",
   "transitionTempoMatchDescription": "Оба играют в старом темпе; затем новый трек переходит к своему.",
   "transitionTempoKeepDescription": "Новый трек играет в темпе старого и остаётся в нём.",

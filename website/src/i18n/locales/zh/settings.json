@@ -124,7 +124,7 @@
   "transitionTempoGlide": "过渡中滑变",
   "transitionTempoMatch": "先对齐再滑变",
   "transitionTempoKeep": "保持整场速度",
-  "transitionTempoJumpDescription": "过渡一开始就使用新速度。",
+  "transitionTempoJumpDescription": "过渡一开始就使用新速度。如果两个速度相差超过 20%，两首曲目同时播放的过渡会平滑改变速度。",
   "transitionTempoGlideDescription": "过渡期间，速度从旧音轨的速度变为新音轨的速度。",
   "transitionTempoMatchDescription": "两者都以旧速度播放；之后新音轨再变为自己的速度。",
   "transitionTempoKeepDescription": "新音轨以旧音轨的速度播放，并保持不变。",

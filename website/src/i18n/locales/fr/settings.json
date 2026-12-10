@@ -124,7 +124,7 @@
   "transitionTempoGlide": "Glisser pendant",
   "transitionTempoMatch": "Caler, puis glisser",
   "transitionTempoKeep": "Garder le tempo du set",
-  "transitionTempoJumpDescription": "Le nouveau tempo s'applique dès le début de la transition.",
+  "transitionTempoJumpDescription": "Le nouveau tempo s'applique dès le début de la transition. Si les tempos diffèrent de plus de 20 %, une transition où les deux morceaux jouent ensemble fait glisser le tempo.",
   "transitionTempoGlideDescription": "Le tempo passe de celui de l'ancienne piste à celui de la nouvelle pendant la transition.",
   "transitionTempoMatchDescription": "Les deux jouent à l'ancien tempo ; puis la nouvelle piste passe au sien.",
   "transitionTempoKeepDescription": "La nouvelle piste joue au tempo de l'ancienne et y reste.",

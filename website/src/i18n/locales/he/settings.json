@@ -124,7 +124,7 @@
   "transitionTempoGlide": "גלישה במהלך",
   "transitionTempoMatch": "התאמה ואז גלישה",
   "transitionTempoKeep": "שמירת טמפו הסט",
-  "transitionTempoJumpDescription": "הטמפו החדש חל ברגע שהמעבר מתחיל.",
+  "transitionTempoJumpDescription": "הטמפו החדש חל ברגע שהמעבר מתחיל. אם הטמפו שונה ביותר מ-20%, מעבר שבו שני הטראקים נשמעים יחד משנה את הטמפו בהדרגה.",
   "transitionTempoGlideDescription": "הטמפו עובר מזה של הרצועה הישנה לזה של החדשה במהלך המעבר.",
   "transitionTempoMatchDescription": "שתיהן מתנגנות בטמפו הישן; ואז הרצועה החדשה עוברת לטמפו שלה.",
   "transitionTempoKeepDescription": "הרצועה החדשה מתנגנת בטמפו של הישנה ונשארת בו.",

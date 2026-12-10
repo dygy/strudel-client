@@ -124,7 +124,7 @@
   "transitionTempoGlide": "전환 중 글라이드",
   "transitionTempoMatch": "맞춘 뒤 글라이드",
   "transitionTempoKeep": "세트 템포 유지",
-  "transitionTempoJumpDescription": "전환이 시작되자마자 새 템포가 적용됩니다.",
+  "transitionTempoJumpDescription": "전환이 시작되자마자 새 템포가 적용됩니다. 두 템포 차이가 20%를 넘으면, 두 트랙이 함께 들리는 전환에서는 템포가 서서히 바뀝니다.",
   "transitionTempoGlideDescription": "전환하는 동안 템포가 이전 트랙에서 새 트랙으로 바뀝니다.",
   "transitionTempoMatchDescription": "둘 다 이전 템포로 재생된 뒤, 새 트랙이 자기 템포로 바뀝니다.",
   "transitionTempoKeepDescription": "새 트랙이 이전 트랙의 템포로 재생되고 그대로 유지됩니다.",

@@ -50,7 +50,7 @@ The **Tempo glide** checkbox becomes a **Tempo** choice with four options. Like 
 
 | Option | During the transition | After it |
 |---|---|---|
-| **Jump** (default) | Both tracks at the new tempo from the moment the transition begins (today's Tempo glide off). | New tempo. |
+| **Jump** (default) | Both tracks at the new tempo from the moment the transition begins (today's Tempo glide off), landing exactly on that cycle. If the tempos differ by more than 20% (faster ÷ slower > 1.2) and both tracks are heard together (Crossfade, Filter sweep, Bass swap, Layered intro), it plays as Glide during instead. | New tempo. |
 | **Glide during** | The tempo moves steadily from old to new over the transition (today's Tempo glide on). | New tempo. |
 | **Match, then glide** | Both tracks at the **old** tempo; the old track never changes tempo. | Once the old track is gone, the tempo moves steadily from old to new over the selected Length (in cycles). |
 | **Keep set tempo** | Both tracks at the old tempo. | The new track stays at the old tempo. The set keeps its tempo across switches. |
@@ -72,6 +72,8 @@ The **Tempo glide** checkbox becomes a **Tempo** choice with four options. Like 
 - The quick transition picker next to Update is unchanged: it shows type and length only.
 - **Acceptance Criteria:**
   - [ ] Given Crossfade, Length 4 and Jump, when switching from a 120 BPM track to a 140 BPM track, then both are heard at 140 BPM from the start of the transition (017 behaviour kept).
+  - [ ] Given Jump, when the transition begins, then the tempo changes exactly at its first cycle: every beat before it at the old tempo, every beat from it at the new one, and no beat of a length in between.
+  - [ ] Given Crossfade and Jump, when switching between a 200 BPM and a 135 BPM track (either way), then the tempo moves steadily between them over the transition instead of jumping. Given Cut with the same tracks, it still jumps.
   - [ ] Given Crossfade, Length 4 and Glide during, when switching from 120 to 140 BPM, then the tempo rises steadily from 120 to 140 BPM over the 4 cycles (017 behaviour kept).
   - [ ] Given Crossfade, Length 4 and Match, then glide, when switching from 120 to 140 BPM, then the tempo stays at 120 BPM until the transition ends, then rises steadily to 140 BPM over the next 4 cycles, and stays there.
   - [ ] Given Cut and Match, then glide, with Length 8, when switching from 120 to 140 BPM, then the new track starts at 120 BPM and reaches 140 BPM 8 cycles later.
@@ -123,3 +125,4 @@ The **Tempo glide** checkbox becomes a **Tempo** choice with four options. Like 
 - 2026-11-14 — implementation (audio report) — AC 2.1 Cut example corrected from 5.5 to 4.5: at 4.1 the track is at its own cycle 1.6, and its next cycle starts at 4.5, which is after the 0.25 safety margin. The rule did not change; the number was miscalculated.
 - 2026-11-14 — review 027 (finding 3) — Glide during is also greyed out for Echo-out. The controller never glided it (it's not an overlapping type, which is inherited from 017), so offering the option promised a slide that never happened.
 - 2026-11-14 — review 027 (finding 1) — new AC: a failed switch keeps the tempo hold. This follows 017's rule that on a failed switch the old track keeps playing untouched, tempo included.
+- 2026-12-10 — /fix (owner report: "BPM jumps hard when switching original_trance ↔ taka with Update") — Jump lands exactly on T (it landed up to a beat late, with one off-grid beat), and with a gap above 20% an overlapping transition under Jump glides. The owner chose the auto-glide on 2026-12-10. 120 → 140 (17%) still jumps, so the first AC holds.
