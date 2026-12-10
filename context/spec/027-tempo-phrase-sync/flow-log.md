@@ -63,3 +63,11 @@
 - Follow-ups:
   - the production fix for the language sync race (`settings.ts` timer plus un-awaited `changeLanguage`) was taken by the 028/029 session;
   - the rare EqualizerCompact render-null is unexplained.
+
+## 2026-12-10 — fix: Jump lands on T; big gaps glide (/fix)
+- Owner report: switching original_trance (200 BPM) ↔ taka (135 BPM) with Ctrl+U under Crossfade / Jump, "the BPM jumps back and forth".
+- **Root cause (verified):** the controller called `setCps` from its own timer once `now() >= T`, but the Cyclist had already queried ahead to `lastEnd`, so the change landed up to a beat late, with one off-grid beat (0.380 s between 0.444 and 0.300). Plus Jump drops both tracks 1.48× at once, which is specified.
+- **Fix:** `Cyclist.setCpsAt(cps, cycle)` (additive, upstream-mergeable) splits the query window at the cycle; the controller schedules Jump through it (T, or T+L for Dip) and re-schedules on a re-evaluate. Jump with a gap over `AUTO_GLIDE_RATIO` (1.2) on an overlapping type plays as Glide during. Spec amended (Jump row, 2 ACs, change log); `transitionTempoJumpDescription` in 9 locales.
+- Tests: `packages/core/test/cyclist-setCpsAt.test.mjs`, `packages/mixer/test/tempoJumpAtT.test.mjs`, proven red on the old code; existing Jump tests moved under 20% gaps. strudel-reviewer: 4 Minor, all fixed. 1 agent dispatched.
+- Pushed 78c0925..43bf1ee to main.
+- Deploy run 48565665797 for 43bf1ee: `success` (format/lint/test, build and deploy). Prod serves it: `setCpsAt`/`pendingCps` in `/_astro/index.CWDLh9op.js`, the new Jump description in `/_astro/settings.B6YBPNWW.js`. Not checked by ear on prod (the main scheduler isn't reachable from the page, see 2026-11-14).
