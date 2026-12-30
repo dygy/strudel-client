@@ -18,6 +18,7 @@ import { WorkingContextMenu } from '../ui/WorkingContextMenu';
 import { BurgerMenuButton } from '../ui/BurgerMenuButton';
 import { tooltipActions } from '@src/stores/tooltipStore';
 import { usePanelViewport } from '../panel/panelViewport';
+import { findFolderByPathOrId } from '@src/lib/folderRename';
 
 interface ContextMenuItem {
   label: string;
@@ -172,65 +173,53 @@ export function FileTree({
   const { compact, canHover } = usePanelViewport();
   const touchUi = compact || !canHover;
 
-  // Auto-expand parent directories when a track is selected
+  const scrollerRef = React.useRef<HTMLDivElement | null>(null);
+  const selectedRowRef = React.useRef<HTMLDivElement | null>(null);
+  const revealedRef = React.useRef<string | null>(null);
+  const scrollPendingRef = React.useRef(false);
+  const clickedTrackRef = React.useRef<string | null>(null);
+
+  // Reveal the open track: expand every folder above it, then scroll to its row. Once per track and
+  // place, not on every `tracks` change: each autosave makes one, and it would reopen a folder the
+  // user has closed. The key holds the resolved folders, so ones that arrive late or move reveal it
+  // again.
   React.useEffect(() => {
-    if (selectedTrack && tracks[selectedTrack]) {
-      const track = tracks[selectedTrack];
-      if (track.folder) {
-        expandParentDirectories(track.folder);
-      }
+    const track = selectedTrack ? tracks[selectedTrack] : undefined;
+    if (!track) {
+      revealedRef.current = null;
+      scrollPendingRef.current = false;
+      return;
     }
+    const folderList = Object.values(folders);
+    // track.folder holds a folder id, or (older rows) its path; so does folder.parent.
+    let folder = findFolderByPathOrId(folderList, track.folder);
+    const toExpand = new Set<string>(['root']);
+    while (folder && !toExpand.has(folder.id)) {
+      toExpand.add(folder.id);
+      folder = findFolderByPathOrId(folderList, folder.parent);
+    }
+    const key = [track.id, ...toExpand].join('@');
+    if (revealedRef.current === key) return;
+    revealedRef.current = key;
+    // A row clicked here is already under the pointer: moving the list would put another one there.
+    scrollPendingRef.current = clickedTrackRef.current !== track.id;
+    clickedTrackRef.current = null;
+    setExpandedFolders((prev) => new Set([...prev, ...toExpand]));
   }, [selectedTrack, tracks, folders]);
 
-  // Listen for manual folder expansion events
+  // Runs after every render: the row exists only once its folders are open and the tree has loaded.
   React.useEffect(() => {
-    const handleExpandFolder = (event: CustomEvent) => {
-      const { folderPath, trackName } = event.detail;
-      console.log('🔥 FileTree: Received folder expansion event for:', trackName, 'in folder:', folderPath);
-      if (folderPath) {
-        expandParentDirectories(folderPath);
-      }
-    };
-
-    window.addEventListener('strudel-expand-folder', handleExpandFolder as EventListener);
-
-    return () => {
-      window.removeEventListener('strudel-expand-folder', handleExpandFolder as EventListener);
-    };
-  }, []);
-
-  // Function to expand all parent directories for a given folder path
-  const expandParentDirectories = (folderPath: string) => {
-    const pathsToExpand = new Set<string>();
-
-    // Find folder by path and get its UUID chain
-    const findFolderByPath = (path: string) => {
-      return Object.values(folders).find((f) => f.path === path);
-    };
-
-    const folder = findFolderByPath(folderPath);
-    if (folder) {
-      // Add this folder's UUID
-      pathsToExpand.add(folder.id);
-
-      // Walk up the parent chain using UUIDs
-      let currentFolder = folder;
-      while (currentFolder && currentFolder.parent) {
-        pathsToExpand.add(currentFolder.parent);
-        currentFolder = folders[currentFolder.parent];
-      }
-    }
-
-    // Add root folder
-    pathsToExpand.add('root');
-
-    // Update expanded folders state
-    setExpandedFolders((prev) => {
-      const newSet = new Set(prev);
-      pathsToExpand.forEach((id) => newSet.add(id));
-      return newSet;
-    });
-  };
+    const scroller = scrollerRef.current;
+    const row = selectedRowRef.current;
+    if (!scrollPendingRef.current || !scroller || !row || scroller.clientHeight === 0) return;
+    scrollPendingRef.current = false;
+    const view = scroller.getBoundingClientRect();
+    const rect = row.getBoundingClientRect();
+    if (rect.top >= view.top && rect.bottom <= view.bottom) return;
+    // Not scrollIntoView: it also scrolls the ancestors, which shifts the page around the
+    // off-screen compact drawer.
+    scroller.scrollTop += rect.top - view.top - (scroller.clientHeight - rect.height) / 2;
+  });
 
   // Build proper tree structure
   const buildTree = (): TreeNode[] => {
@@ -709,6 +698,8 @@ export function FileTree({
           }
         >
           <div
+            ref={isSelected ? selectedRowRef : undefined}
+            aria-current={isSelected ? 'true' : undefined}
             className={`group flex items-center py-1 px-2 cursor-pointer ${
               isSelected
                 ? 'bg-selection' // Opened for editing (blue background)
@@ -732,6 +723,7 @@ export function FileTree({
               if (node.type === 'folder') {
                 toggleFolder(node.id); // Use node ID instead of path
               } else if (node.type === 'track' && !isRenaming) {
+                clickedTrackRef.current = selectedTrack === node.id ? null : node.id;
                 const expands = !!((node.data as Track).isMultitrack && hasSteps);
                 if (expands) {
                   toggleFolder(node.id); // Use track ID for multitrack expansion
@@ -915,7 +907,7 @@ export function FileTree({
 
   return (
     <WorkingContextMenu items={emptySpaceContextItems}>
-      <div className="flex-1 overflow-auto min-h-0 h-full">
+      <div ref={scrollerRef} className="flex-1 overflow-auto min-h-0 h-full">
         {isLoading ? (
           <div className="h-full" />
         ) : showEmptyState ? (

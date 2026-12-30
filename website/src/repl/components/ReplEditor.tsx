@@ -131,19 +131,6 @@ function ReplEditor({ context, fileManagerHook, ssrData, readOnly = false, mixer
 
           if (fileManagerHook && typeof fileManagerHook === 'object' && fileManagerHook.setSelectedTrack) {
             fileManagerHook.setSelectedTrack(selectedTrack.id);
-
-            if (selectedTrack.folder) {
-              setTimeout(() => {
-                const expandEvent = new CustomEvent('strudel-expand-folder', {
-                  detail: {
-                    trackId: selectedTrack.id,
-                    folderPath: selectedTrack.folder,
-                    trackName: selectedTrack.name,
-                  },
-                });
-                window.dispatchEvent(expandEvent);
-              }, 100);
-            }
           }
 
           // Set code immediately. For a multitrack that's the step the URL names, or the active one.
