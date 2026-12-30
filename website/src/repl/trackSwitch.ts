@@ -51,14 +51,23 @@ export interface UpdateRequest {
   code: string | undefined;
   /** Evaluate the editor's code in place (editor.evaluate()). */
   hotSwap: () => Promise<void> | void;
-  /** Switch to `code`: fade/restart/evaluate. Resolves when the switch has finished. */
-  switchTrack: (code: string, options: { reset: boolean }) => Promise<void> | void;
+  /**
+   * Switch to `code`: fade/restart/evaluate. Resolves when the switch has finished. `played()`:
+   * whether the track came in (another one may have taken the switch over before it did).
+   */
+  switchTrack: (code: string, options: { reset: boolean; played: () => boolean }) => Promise<void> | void;
 }
 
 /** The subset of StrudelMirror this controller wraps. */
 export interface EvaluatingEditor {
   code: string;
   evaluate: (...args: any[]) => Promise<unknown> | unknown;
+}
+
+interface Switch {
+  target: string | null;
+  code: string | null;
+  played: boolean;
 }
 
 /**
@@ -68,10 +77,12 @@ export interface EvaluatingEditor {
  * - The id of a playing track is captured when its evaluate STARTS (an evaluate can take
  *   seconds: fade down, transpile, samples(), setPattern) and stamped when it lands
  *   (`afterEval`). Picking another track meanwhile doesn't relabel what's playing.
- * - While a switch to track X is in flight, further Updates for X are ignored (a double
- *   press or a held Ctrl+U must not fade X out and restart it again). Updates for another
- *   track still switch (the transition manager queues them).
- * - `stopped()` clears the playing track.
+ * - While a switch to track X is in flight, further Updates for X with the same code are ignored
+ *   (a double press or a held Ctrl+U must not fade X out and restart it again). Edited code goes
+ *   through: before X plays it takes the switch over, once X plays it is a hot-swap (issue #4).
+ *   Updates for another track still switch (the transition controller queues or replaces).
+ * - Only the latest switch counts as in flight: an older one it overtook may never finish (issue #5).
+ * - `stopped()` clears the playing track, and the same code may then be started again.
  *
  * useReplContext owns one instance and calls it from handleUpdate, handleEvaluate,
  * handleShuffle, afterEval and onToggle.
@@ -81,10 +92,9 @@ export function createTrackSwitchController() {
   let playingTrackId: string | null = null;
   // code -> id of the track it belonged to when its evaluate started
   const startedEvaluations = new Map<string, string | null>();
-  let switchesInFlight = 0;
-  let switchTarget: string | null = null;
-  // The code of the latest switch in flight (a forced Go with other code is a new switch).
-  let switchCode: string | null = null;
+  // The latest switch in flight. `code` is null once a Stop came: the same code is then no repeat.
+  let current: Switch | null = null;
+  const inFlight = new Set<Switch>();
 
   const evaluationStarted = (code: string | undefined, trackId: string | null = editorTrackId) => {
     if (typeof code === 'string') {
@@ -100,7 +110,7 @@ export function createTrackSwitchController() {
       return playingTrackId;
     },
     get switchTarget() {
-      return switchesInFlight > 0 ? switchTarget : null;
+      return current?.target ?? null;
     },
 
     /** The editor now holds track `id` (handleUpdate, the library, shuffle). */
@@ -144,6 +154,9 @@ export function createTrackSwitchController() {
         // An evaluate nobody announced (should not happen): best guess is the editor's track.
         playingTrackId = editorTrackId;
       }
+      for (const entry of inFlight) {
+        if (entry.target === playingTrackId) entry.played = true;
+      }
     },
 
     /**
@@ -154,23 +167,27 @@ export function createTrackSwitchController() {
       playingTrackId = id;
     },
 
-    /** onToggle(false): nothing is playing on the speakers any more. */
-    stopped() {
+    /**
+     * onToggle(false): nothing is playing on the speakers any more. `switching`: it is the instant
+     * switch's own stop, not the user's.
+     */
+    stopped({ switching = false } = {}) {
       playingTrackId = null;
+      if (current && !switching) current.code = null;
     },
 
     /**
      * Decide what Update does right now, without doing it. `force`: a set's Go (see UpdateRequest);
-     * `code`: the editor's code, which tells a forced Go to the next step of the same track (a
-     * different code: queued as a switch) from a double press (the same code: ignored).
+     * `code`: the editor's code, which tells an edit, or a forced Go to the next step of the same
+     * track, from a double press (the same code: ignored).
      */
     decide(isPlaying: boolean, reset = false, force = false, code?: string): UpdateOutcome {
-      if (switchesInFlight > 0) {
+      if (current) {
         // The scheduler may be stopped mid-switch, so `isPlaying` is not meaningful here.
-        const sameTarget = editorTrackId !== null && editorTrackId === switchTarget;
+        const sameTarget = editorTrackId !== null && editorTrackId === current.target;
         if (!sameTarget) return 'switch';
-        if (force && code !== undefined && code !== switchCode) return 'switch';
-        return 'ignored';
+        if (code === undefined || code === current.code) return 'ignored';
+        return !force && playingTrackId === editorTrackId ? 'hot-swap' : 'switch';
       }
       if (force) {
         return 'switch';
@@ -201,17 +218,14 @@ export function createTrackSwitchController() {
       }
       const target = editorTrackId;
       evaluationStarted(code, target);
-      switchesInFlight++;
-      switchTarget = target;
-      switchCode = code;
+      const mine: Switch = { target, code, played: false };
+      current = mine;
+      inFlight.add(mine);
       try {
-        await switchTrack(code, { reset });
+        await switchTrack(code, { reset, played: () => mine.played });
       } finally {
-        switchesInFlight = Math.max(0, switchesInFlight - 1);
-        if (switchesInFlight === 0) {
-          switchTarget = null;
-          switchCode = null;
-        }
+        inFlight.delete(mine);
+        if (current === mine) current = null;
       }
       return 'switch';
     },

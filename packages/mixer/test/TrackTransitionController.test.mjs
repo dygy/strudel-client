@@ -1582,20 +1582,19 @@ describe('spec 027: tempo plans', () => {
     expect(sch.setCps).toBe(original);
   });
 
-  it('a failed switch with another switch queued: the queued one starts from the restored hold', async () => {
+  it('a switch replaced while it evaluates: the replacement starts from the restored hold', async () => {
     const { controller, sch } = setup({ programs, settings: { type: 'cut', tempo: 'keep' } });
     const original = sch.setCps;
     const first = controller.switchTo('A');
     await untilCycle(sch, 10.2);
     await first;
-    const failed = controller.switchTo('broken(').catch((e) => e);
+    const replaced = controller.switchTo('broken(');
     const queued = controller.switchTo('B', { type: 'cut', tempo: 'jump' });
     await vi.advanceTimersByTimeAsync(1);
-    expect((await failed).evaluateFailed).toBe(true);
     expect(controller.getState().tempoHold).toBe(null); // ended again by the queued switch
     expect(controller.active.oldCps).toBe(CPS_120);
     await untilCycle(sch, 11.2);
-    await queued;
+    expect(await replaced).toEqual(await queued);
     expect(sch.cps).toBe(CPS_90);
     expect(sch.setCps).toBe(original);
   });

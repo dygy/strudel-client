@@ -331,7 +331,7 @@ export function useReplContext(options: UseReplContextOptions = {}): ReplContext
             console.log('[canvas-cleanup] Pattern stopped, cleaning up canvas elements and resetting CPS');
 
             // Nothing is playing on the speakers any more.
-            trackSwitch.stopped();
+            trackSwitch.stopped({ switching: isSmoothTransitioningRef.current });
             // Spec 024: no recommendation while nothing plays.
             playingStopped();
             // The next start is at cycle 0: drop the track origin, cancel a running transition.
@@ -903,11 +903,11 @@ export function useReplContext(options: UseReplContextOptions = {}): ReplContext
       hotSwap: async () => {
         await editorRef.current?.evaluate?.();
       },
-      switchTrack: async (code, { reset: resetOldTrack }) => {
+      switchTrack: async (code, { reset: resetOldTrack, played }) => {
         console.log('[repl] Update: track switch', { from: trackSwitch.playingTrackId, to: trackSwitch.editorTrackId });
         // Spec 031: an abandoned manual mix puts the old pattern back without an evaluate; what the
         // new code's afterEval stamped (track id, EQ recommendation, title, activeCode) goes back too.
-        const result = await runRestoringAbandon(
+        let result = await runRestoringAbandon(
           () =>
             evaluateNewTrack(code, {
               restart: true,
@@ -933,6 +933,8 @@ export function useReplContext(options: UseReplContextOptions = {}): ReplContext
             },
           },
         );
+        // Another track took this switch over before it played: a set's Go must not count as done.
+        if (result === 'ok' && !played()) result = 'cancelled';
         onSwitchResult?.(result);
       },
     });
@@ -1161,7 +1163,11 @@ export function useReplContext(options: UseReplContextOptions = {}): ReplContext
     [trackSwitch],
   );
 
-  // Global keyboard shortcuts - placed after function declarations
+  // Global keyboard shortcuts - placed after function declarations. One listener for the component's
+  // life, reading the latest handlers: re-adding it per render lost a Ctrl+U pressed right after an
+  // edit, because React swapped the listener while that very key press was being dispatched.
+  const shortcutsRef = useRef({ handleEvaluate, handleTogglePlay });
+  shortcutsRef.current = { handleEvaluate, handleTogglePlay };
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       // Check if we're in an input field or textarea to avoid interfering with typing
@@ -1180,12 +1186,12 @@ export function useReplContext(options: UseReplContextOptions = {}): ReplContext
           event.preventDefault();
           // A held Ctrl+U auto-repeats: one Update per press, never a burst of switches.
           if (event.repeat) break;
-          handleEvaluate();
+          shortcutsRef.current.handleEvaluate();
           break;
         case 'p':
           // Ctrl+P for play/pause
           event.preventDefault();
-          handleTogglePlay();
+          shortcutsRef.current.handleTogglePlay();
           break;
         default:
           // Don't prevent default for other shortcuts
@@ -1200,7 +1206,7 @@ export function useReplContext(options: UseReplContextOptions = {}): ReplContext
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [handleEvaluate, handleTogglePlay]); // Dependencies for the handlers
+  }, []);
 
   const context: ReplContext = {
     started,

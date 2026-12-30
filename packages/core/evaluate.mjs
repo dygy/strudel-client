@@ -27,7 +27,7 @@ export const evalScope = async (...args) => {
 };
 
 function safeEval(str, options = {}) {
-  const { wrapExpression = true, wrapAsync = true } = options;
+  const { wrapExpression = true, wrapAsync = true, scope = {} } = options;
   if (wrapExpression) {
     str = `{${str}}`;
   }
@@ -35,10 +35,11 @@ function safeEval(str, options = {}) {
     str = `(async ()=>${str})()`;
   }
   const body = `"use strict";return (${str})`;
-  return Function(body)();
+  return Function(...Object.keys(scope), body)(...Object.values(scope));
 }
 
-export const evaluate = async (code, transpiler, transpilerOptions) => {
+// fork addition (strudel-client): `scope` holds names only this code sees, over the global ones.
+export const evaluate = async (code, transpiler, transpilerOptions, scope) => {
   let meta = {};
 
   if (transpiler) {
@@ -48,7 +49,7 @@ export const evaluate = async (code, transpiler, transpilerOptions) => {
     meta = transpiled;
   }
   // if no transpiler is given, we expect a single instruction (!wrapExpression)
-  const options = { wrapExpression: !!transpiler };
+  const options = { wrapExpression: !!transpiler, scope };
   let evaluated = await safeEval(code, options);
   return { mode: 'javascript', pattern: evaluated, meta };
 };

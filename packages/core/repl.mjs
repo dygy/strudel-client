@@ -199,7 +199,50 @@ export function repl({
     });
   };
 
-  const evaluate = async (code, autostart = true, shouldHush = true) => {
+  // fork addition (strudel-client issue #3): the newest evaluate wins. Runs may overlap (samples()
+  // can take seconds), and an older one that finishes later must not replace the newer code.
+  let latestRun;
+
+  /** setcps and friends for one run's code: they do nothing once a newer run began before it landed. */
+  const scopeOf = (run) => {
+    const unlessOvertaken =
+      (fn) =>
+      (...args) =>
+        run.overtaken ? silence : fn(...args);
+    return {
+      setCps: unlessOvertaken(setCps),
+      setcps: unlessOvertaken(setCps),
+      setCpm: unlessOvertaken(setCpm),
+      setcpm: unlessOvertaken(setCpm),
+      all: unlessOvertaken(all),
+      each: unlessOvertaken(each),
+      hush: unlessOvertaken(hush),
+    };
+  };
+
+  /**
+   * Resolves to the pattern, or undefined when the code failed. A run overtaken before it ended
+   * (it may never end) resolves as the newest one does.
+   */
+  const evaluate = (code, autostart = true, shouldHush = true) => {
+    const run = { mixed: false, ended: false, landed: false, overtaken: false };
+    const previous = latestRun;
+    if (code) {
+      latestRun = run;
+      state.evaluation = run; // tells one evaluate from another, for editPattern
+    }
+    const result = new Promise((resolve, reject) => {
+      run.settle = resolve;
+      runCode(run, code, autostart, shouldHush).then(resolve, reject);
+    });
+    if (code && previous && !previous.ended) {
+      previous.overtaken = true;
+      previous.settle(result);
+    }
+    return result;
+  };
+
+  const runCode = async (run, code, autostart, shouldHush) => {
     if (!code) {
       throw new Error('no code to evaluate');
     }
@@ -208,13 +251,26 @@ export function repl({
       await injectPatternMethods();
       setTime(() => scheduler.now()); // TODO: refactor?
       await beforeEval?.({ code });
-      allTransforms = []; // reset all transforms
-      shouldHush && hush();
+      if (run.overtaken) return;
 
       if (mondo) {
         code = `mondolang\`${code}\``;
       }
-      let { pattern, meta } = await _evaluate(code, transpiler, transpilerOptions);
+      let pattern, meta;
+      do {
+        allTransforms = []; // reset all transforms
+        shouldHush && hush();
+        run.mixed = false;
+        try {
+          ({ pattern, meta } = await _evaluate(code, transpiler, transpilerOptions, scopeOf(run)));
+        } finally {
+          // `$:` patterns are collected in one place, so an older run that ends while the newest is
+          // still going may have added its own: the newest then collects again. (Layers of one that
+          // adds them and goes on past the newest's end are not noticed.)
+          if (run.overtaken) latestRun.mixed = true;
+        }
+        if (run.overtaken) return;
+      } while (run.mixed && shouldHush);
       // fork addition (strudel-client spec 017, used by @strudel/mixer transitions):
       // the per-layer `$:` / `.p(id)` patterns, in stack order, readable from editPattern.
       const layers = [];
@@ -244,6 +300,8 @@ export function repl({
         throw new Error(message + (typeof evaluated === 'function' ? ', did you forget to call a function?' : '.'));
       }
       logger(`[eval] code updated`);
+      run.ended = true;
+      run.landed = true;
       updateState({ layers }); // fork addition (spec 017): set before setPattern so editPattern sees it
       pattern = await setPattern(pattern, autostart);
       updateState({
@@ -258,6 +316,8 @@ export function repl({
       afterEval?.({ code, pattern, meta });
       return pattern;
     } catch (err) {
+      if (run.overtaken) return; // the error of code that no longer matters
+      run.ended = true;
       logger(`[eval] error: ${err.message}`, 'error');
       console.error(err);
       updateState({ evalError: err, pending: false });

@@ -98,6 +98,31 @@ describe('evaluateNewTrack with a set item transition', () => {
   });
 });
 
+describe('overlapping instant switches (issue #3)', () => {
+  it('a switch still resetting when a newer one evaluates does not evaluate its older code', async () => {
+    const { deps, repl } = setup({ playing: false });
+    let resetDone!: () => void;
+    const prepare = () => new Promise<void>((resolve) => (resetDone = resolve));
+    const older = evaluateNewTrack(deps, 'unedited', { prepare });
+    expect(await evaluateNewTrack(deps, 'edited')).toBe('ok');
+    resetDone();
+    expect(await older).toBe('ok');
+    expect(repl.evaluate.mock.calls).toEqual([['edited']]);
+  });
+
+  it('negative: the newer one still evaluates when the older one got there first', async () => {
+    const { deps, repl } = setup({ playing: false });
+    let resetDone!: () => void;
+    const newerReset = () => new Promise<void>((resolve) => (resetDone = resolve));
+    const older = evaluateNewTrack(deps, 'unedited');
+    const newer = evaluateNewTrack(deps, 'edited', { prepare: newerReset });
+    await older;
+    resetDone();
+    await newer;
+    expect(repl.evaluate.mock.calls).toEqual([['unedited'], ['edited']]);
+  });
+});
+
 describe('the result', () => {
   it("a transition whose new code doesn't evaluate is 'failed', and nothing else is tried", async () => {
     const error = Object.assign(new Error('boom'), { evaluateFailed: true });

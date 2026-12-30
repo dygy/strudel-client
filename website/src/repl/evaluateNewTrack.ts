@@ -99,6 +99,9 @@ export type SwitchResult = 'ok' | 'failed' | 'abandoned' | 'ignored' | 'cancelle
 /** Off as a Cut through the controller: a hard switch that only happens once the new code evaluated. */
 export const OFF_AS_CUT = Object.freeze({ type: 'cut', snap: 0, tempo: 'jump', matchLoudness: false } as const);
 
+/** Per repl: the order switches were asked for in, and the newest one the instant path evaluated. */
+const switchOrder = new WeakMap<SwitchingRepl, { asked: number; evaluated: number; result?: Promise<unknown> }>();
+
 export async function evaluateNewTrack(
   deps: EvaluateNewTrackDeps,
   code: string,
@@ -106,6 +109,9 @@ export async function evaluateNewTrack(
 ): Promise<SwitchResult> {
   const { repl } = deps;
   if (!repl) return 'failed';
+  const order = switchOrder.get(repl) ?? { asked: 0, evaluated: 0 };
+  switchOrder.set(repl, order);
+  const turn = ++order.asked;
   let settings = withTransitionOverride(deps.globalSettings(), transition);
   const playing = Boolean(repl.scheduler?.started);
   const busy = deps.controllerBusy();
@@ -176,8 +182,13 @@ export async function evaluateNewTrack(
     }
     await deps.cleanupCanvases();
     deps.flash();
-    // The core repl catches an evaluation error itself (shows it, resolves undefined).
-    const pattern = await repl.evaluate(code);
+    // The core repl catches an evaluation error itself (shows it, resolves undefined). A newer switch
+    // may have evaluated while this one was resetting: evaluating now would undo it.
+    if (turn > order.evaluated) {
+      order.evaluated = turn;
+      order.result = Promise.resolve(repl.evaluate(code));
+    }
+    const pattern = await order.result;
     return pattern ? 'ok' : 'failed';
   } finally {
     if (shouldRestart) deps.switchEnded?.(Boolean(repl.scheduler?.started));

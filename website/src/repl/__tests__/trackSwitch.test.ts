@@ -3,6 +3,8 @@
  * it into the old track's timeline (no fades, same cycle position). Update must tell a
  * track switch from an in-place update of the playing track.
  */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import { createTrackSwitchController, getUpdateAction } from '../trackSwitch';
 
@@ -66,9 +68,9 @@ function setup() {
     await editor.evaluate();
     land = deferred();
   };
-  const stop = () => {
+  const stop = ({ switching = false } = {}) => {
     repl.started = false;
-    tracks.stopped(); // onToggle(false)
+    tracks.stopped({ switching }); // onToggle(false)
   };
   const hotSwap = vi.fn(async () => {
     land.resolve();
@@ -99,7 +101,7 @@ describe('createTrackSwitchController', () => {
     const switchTrack = vi.fn();
 
     expect(await t.update(switchTrack)).toBe('switch');
-    expect(switchTrack).toHaveBeenCalledWith('s("hh")', { reset: false });
+    expect(switchTrack).toHaveBeenCalledWith('s("hh")', expect.objectContaining({ reset: false }));
     expect(t.hotSwap).not.toHaveBeenCalled();
   });
 
@@ -137,7 +139,7 @@ describe('createTrackSwitchController', () => {
     t.load('b', 's("hh")');
     const fade = deferred();
     const switchTrack = vi.fn(async (code: string) => {
-      t.stop(); // the restart stops the scheduler mid-switch
+      t.stop({ switching: true }); // the restart stops the scheduler mid-switch
       await fade.promise;
       t.tracks.evaluated(code);
     });
@@ -196,7 +198,7 @@ describe('createTrackSwitchController', () => {
     const switchTrack = vi.fn();
 
     expect(await t.update(switchTrack, true)).toBe('switch');
-    expect(switchTrack).toHaveBeenCalledWith('s("bd")', { reset: true });
+    expect(switchTrack).toHaveBeenCalledWith('s("bd")', expect.objectContaining({ reset: true }));
   });
 });
 
@@ -243,7 +245,7 @@ describe('force (spec 022: a set Go)', () => {
     const switchTrack = vi.fn();
 
     expect(await forced(t, switchTrack)).toBe('switch');
-    expect(switchTrack).toHaveBeenCalledWith('s("bd*2")', { reset: false });
+    expect(switchTrack).toHaveBeenCalledWith('s("bd*2")', expect.objectContaining({ reset: false }));
     expect(t.hotSwap).not.toHaveBeenCalled();
   });
 
@@ -295,13 +297,13 @@ describe('force (spec 022: a set Go)', () => {
     expect(t.tracks.decide(true, false, true, 's("bd*4")')).toBe('switch');
     const second = forced(t, switchTrack);
     expect(switchTrack).toHaveBeenCalledTimes(2);
-    expect(switchTrack).toHaveBeenLastCalledWith('s("bd*4")', { reset: false });
+    expect(switchTrack).toHaveBeenLastCalledWith('s("bd*4")', expect.objectContaining({ reset: false }));
     fade.resolve();
     expect(await first).toBe('switch');
     expect(await second).toBe('switch');
   });
 
-  it('a plain Update for the same track while a switch is in flight is still ignored', async () => {
+  it('a plain Update for the same track and code while a switch is in flight is still ignored', async () => {
     const t = setup();
     await t.play('a', 's("bd")');
     t.load('b', 's("hh")');
@@ -309,9 +311,78 @@ describe('force (spec 022: a set Go)', () => {
     const first = t.update(async () => {
       await fade.promise;
     });
-    t.load('b', 's("hh*2")');
-    expect(t.tracks.decide(true, false, false, 's("hh*2")')).toBe('ignored');
+    expect(t.tracks.decide(true, false, false, 's("hh")')).toBe('ignored');
     fade.resolve();
     await first;
+  });
+});
+
+describe('an edited or repeated Update while a switch is in flight (issues #4, #5)', () => {
+  it('edited before the new track plays: takes the switch over; once it plays: a hot-swap', async () => {
+    const t = setup();
+    await t.play('a', 's("bd")');
+    t.load('b', 's("hh")');
+    const switching = deferred();
+    const first = t.update(() => switching.promise);
+    expect(t.tracks.decide(true, false, false, 's("hh*2")')).toBe('switch');
+    t.tracks.evaluated('s("hh")'); // B is in; its transition still runs
+    expect(t.tracks.decide(true, false, false, 's("hh*2")')).toBe('hot-swap');
+    expect(t.tracks.decide(true, false, false, 's("hh")')).toBe('ignored');
+    switching.resolve();
+    await first;
+  });
+
+  it('after a Stop the same code is no repeat', async () => {
+    const t = setup();
+    await t.play('a', 's("bd")');
+    t.load('b', 's("hh")');
+    void t.update(() => new Promise<void>(() => {})); // never finishes
+    t.stop();
+    expect(t.tracks.decide(false, false, false, 's("hh")')).toBe('switch');
+  });
+
+  it('a switch that never finishes stops counting once a newer one has', async () => {
+    const t = setup();
+    await t.play('a', 's("bd")');
+    t.load('b', 'await never');
+    void t.update(() => new Promise<void>(() => {}));
+    t.load('b', 's("hh")');
+    expect(await t.update((code) => t.tracks.evaluated(code))).toBe('switch');
+    expect(t.tracks.switchTarget).toBeNull();
+    expect(t.tracks.decide(true, false, false, 's("hh")')).toBe('hot-swap');
+  });
+
+  it('played() says whether the track came in, also once another one plays', async () => {
+    const t = setup();
+    await t.play('a', 's("bd")');
+    t.load('b', 's("hh")');
+    let played!: () => boolean;
+    const switching = deferred();
+    const first = t.tracks.update({
+      isPlaying: true,
+      code: t.editor.code,
+      hotSwap: t.hotSwap,
+      switchTrack: (_code, options) => {
+        played = options.played;
+        return switching.promise;
+      },
+    });
+    expect(played()).toBe(false);
+    t.tracks.evaluated('s("hh")');
+    await t.play('c', 's("cp")'); // Ctrl+Enter on another track while B's mix goes on
+    expect(played()).toBe(true);
+    switching.resolve();
+    await first;
+  });
+});
+
+// In the source, as playingEqProfile does: rendering the REPL is too slow. A listener re-added on each
+// render was swapped by React during a key press's own dispatch, and that Ctrl+U was lost.
+describe('useReplContext wiring: Ctrl+U', () => {
+  it('has one keydown listener for the component’s life, reading the latest handlers', () => {
+    const source = readFileSync(resolve(__dirname, '../useReplContext.tsx'), 'utf8');
+    const effect = source.slice(source.indexOf('const shortcutsRef'), source.indexOf('const context: ReplContext'));
+    expect(effect).toContain('shortcutsRef.current.handleEvaluate()');
+    expect(effect).toMatch(/\}, \[\]\);\s*$/);
   });
 });

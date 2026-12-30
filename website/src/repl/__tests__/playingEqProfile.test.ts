@@ -93,6 +93,6 @@ describe('useReplContext wiring', () => {
   });
 
   it('onToggle(false) clears it, next to trackSwitch.stopped', () => {
-    expect(source).toMatch(/trackSwitch\.stopped\(\);\s*playingStopped\(\);/);
+    expect(source).toMatch(/trackSwitch\.stopped\([^;]*\);\s*playingStopped\(\);/);
   });
 });

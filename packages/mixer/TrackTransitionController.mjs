@@ -244,6 +244,7 @@ export class TrackTransitionController {
     this.gainAutomated = false; // a Dip has scheduled ramps on destinationGain
     this._capture = null; // the setcps capture of the switch being evaluated
     this.tempoHold = null; // spec 027: the tempo after a Match or Keep transition ({ kind: 'glide' | 'keep', ... })
+    this._lateCps = null; // the setcps of an edit made during a transition that lands after it
     this._restorePattern = null; // spec 031: the old pattern an abandoned manual mix puts back as it is
 
     this.editPattern = this.editPattern.bind(this);
@@ -279,6 +280,7 @@ export class TrackTransitionController {
     if (sw) {
       this.armed = null;
       sw.consumed = true;
+      this.inflight.landed = true;
       if (sw.immediate) {
         this.origin = 0;
         this.trimState = null;
@@ -299,6 +301,13 @@ export class TrackTransitionController {
       this.active.newPat = pattern;
       this.active.layers = this.active.useLayers ? this.repl?.state?.layers : undefined;
       return this._build(this.active);
+    }
+    const late = this._lateCps;
+    if (late?.evaluation?.landed) {
+      this._lateCps = null;
+      if (late.evaluation === this.repl?.state?.evaluation) {
+        this.scheduler?.setCps(late.cps);
+      }
     }
     return this._wrapIdle(pattern);
   }
@@ -403,9 +412,11 @@ export class TrackTransitionController {
 
   /**
    * Switch to another track's code with the transition settings in force when the switch
-   * begins. While another switch is in flight the request is queued; only the latest queued
-   * one runs (an earlier queued one resolves `{ superseded: true }`). A request for the code
-   * already being switched to is ignored and drops the queue.
+   * begins. While another transition waits or runs the request is queued; only the latest queued
+   * one runs (an earlier queued one resolves `{ superseded: true }`). While another switch's code
+   * still evaluates, this one replaces it (that code may be slow, or never finish), and both
+   * promises settle with this one's result. A request for the code already being switched to is
+   * ignored and drops the queue, unless a Stop came in between.
    *
    * Resolves when the transition has ended (the old pattern is no longer queried). Rejects,
    * with `error.evaluateFailed = true`, when the new code doesn't evaluate; the old track then
@@ -420,9 +431,13 @@ export class TrackTransitionController {
    */
   switchTo(code, settings, { prepare } = {}) {
     if (this.busy) {
-      if (code === this.inflight.code) {
+      const { inflight } = this;
+      if (code === inflight.code && !inflight.stopped) {
         this._dropQueue();
         return Promise.resolve({ ignored: true });
+      }
+      if (!inflight.landed) {
+        return this._replaceInflight(code, settings, prepare);
       }
       return this._enqueue(code, settings, prepare);
     }
@@ -626,6 +641,16 @@ export class TrackTransitionController {
     });
   }
 
+  /** Give up on the switch whose code still evaluates, and run this one in its place. */
+  _replaceInflight(code, settings, prepare) {
+    const { inflight } = this;
+    this._dropQueue();
+    inflight.giveUp(); // before the new run: it captures setCps and takes the tempo hold itself
+    const result = this._run(code, settings ?? inflight.settings, prepare || inflight.prepare);
+    inflight.replacedBy(result);
+    return result;
+  }
+
   _dropQueue() {
     const q = this.queued;
     this.queued = null;
@@ -642,13 +667,40 @@ export class TrackTransitionController {
   }
 
   async _run(code, settingsArg, prepare, manual = null) {
-    const inflight = { code, manual };
+    const inflight = { code, manual, settings: settingsArg, prepare, landed: false, stopped: false, replaced: false };
     this.inflight = inflight;
     let sw;
     let capture;
     let prevHold = null;
+    const disarm = () => {
+      if (sw && this.armed === sw) {
+        this.armed = null;
+      }
+      if (capture && this._capture === capture) {
+        this._capture = null;
+      }
+      capture?.restore();
+      if (capture && sw.immediate && !sw.consumed) {
+        this.scheduler?.setCps(DEFAULT_CPS); // Stop's tempo reset, which the capture had recorded
+      }
+      capture = null;
+    };
+    inflight.giveUp = () => {
+      inflight.replaced = true;
+      disarm();
+      this._resumeTempoHold(prevHold);
+    };
+    // Resolves (with the replacement's promise, boxed) when another switch replaces this one.
+    const replacement = new Promise((resolve) => {
+      inflight.replacedBy = (result) => resolve({ result });
+    });
     try {
-      await this._ensureAudioContextRunning();
+      await Promise.race([this._ensureAudioContextRunning(), replacement]);
+      if (inflight.replaced) {
+        return await (
+          await replacement
+        ).result;
+      }
       const settings = normalizeTransitionSettings(settingsArg ?? this.getSettings?.());
       // A slide or held set tempo from the last transition ends here: this switch starts from
       // the tempo it reached (spec 027 §2.2), and only one setCps wrapper is ever installed.
@@ -692,22 +744,27 @@ export class TrackTransitionController {
       this.armed = sw;
       try {
         this._safely('cleanupCanvases', () => this.cleanupCanvases?.());
-        if (prepare) {
-          try {
-            await prepare();
-          } catch (error) {
-            console.warn('[TrackTransitionController] prepare() failed:', error);
+        const evaluated = (async () => {
+          if (prepare) {
+            try {
+              await prepare();
+            } catch (error) {
+              console.warn('[TrackTransitionController] prepare() failed:', error);
+            }
           }
-        }
-        await this.repl.evaluate(code);
+          if (inflight.replaced || sw.consumed) {
+            return; // evaluating now would overtake the newer code
+          }
+          await this.repl.evaluate(code);
+        })();
+        await Promise.race([evaluated, replacement]);
       } finally {
-        if (this.armed === sw) {
-          this.armed = null;
-        }
-        if (this._capture === capture) {
-          this._capture = null;
-        }
-        capture?.restore();
+        disarm();
+      }
+      if (inflight.replaced) {
+        return await (
+          await replacement
+        ).result;
       }
 
       if (!sw.consumed) {
@@ -720,7 +777,7 @@ export class TrackTransitionController {
       }
 
       const a = this.active;
-      a.newCps = capture.recorded ?? DEFAULT_CPS;
+      a.newCps = sw.capture.recorded ?? DEFAULT_CPS;
       a.autoGlide = this._autoGlides(a);
       a.glideFrom = a.oldCps;
       a.glideStart = a.T;
@@ -743,6 +800,9 @@ export class TrackTransitionController {
       }
       return await a.done;
     } catch (error) {
+      if (inflight.replaced) {
+        throw error; // the replacement's own failure, already reported by its run
+      }
       // Only evaluate (or resuming the context) can fail: nothing after the hook throws, and
       // until the hook runs the old track is untouched (pattern, tempo, gain).
       const evaluateFailed = Boolean(sw && !sw.consumed);
@@ -1088,6 +1148,9 @@ export class TrackTransitionController {
     if (mode !== 'match' && mode !== 'keep') {
       this._setCps(a, a.newCps);
     }
+    if (a.requestedCps !== undefined) {
+      this._lateCps = { cps: a.requestedCps, evaluation: this.repl?.state?.evaluation };
+    }
     // The transition's wrapper goes before the hold installs its own: never two at once.
     a.releaseTempo?.();
     if (mode === 'match') {
@@ -1273,10 +1336,14 @@ export class TrackTransitionController {
    */
   stopped() {
     this._endTempoHold(); // Play starts the track at its own tempo
+    this._lateCps = null;
     this.origin = 0;
     this.trimState = null;
     if (this.armed) {
       this.armed.immediate = true;
+    }
+    if (this.inflight) {
+      this.inflight.stopped = true; // Update after a Stop starts the same code again
     }
     const capture = this._capture;
     if (capture) {
