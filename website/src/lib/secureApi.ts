@@ -4,6 +4,8 @@
  */
 
 import { ensureValidSession } from './authUtils';
+import { loadLibrary } from './loadLibrary';
+import { TreeDataTransformer } from './TreeDataTransformer';
 import {
   sameContent,
   serverTrackFromRow,
@@ -169,8 +171,11 @@ class SecureApiClient {
 
   // Tracks
   async getTracks(): Promise<{ tracks: Track[]; folders: Folder[] }> {
-    // API now returns hierarchical format, convert to flat for compatibility
-    const hierarchicalData = await this.request('/tracks/list');
+    // Not through /api/tracks/list: see loadLibrary. The same tree that route builds, flattened below,
+    // so callers keep getting folder paths.
+    const rows = await loadLibrary();
+    const hierarchicalData = TreeDataTransformer.transformToTree(rows.tracks as never, rows.folders as never)
+      .root as any;
 
     // Convert hierarchical data to flat format
     if (hierarchicalData && hierarchicalData.id === 'root' && hierarchicalData.children) {

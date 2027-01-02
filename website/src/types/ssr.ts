@@ -33,6 +33,8 @@ export interface SSRFolder {
 }
 
 export interface SSRData {
+  /** `tracks` and `folders` are not here: the browser has yet to load them. They are not an empty library. */
+  libraryPending?: boolean;
   tracks: SSRTrack[];
   folders: SSRFolder[];
   // Optional hierarchical format for tracksStore compatibility

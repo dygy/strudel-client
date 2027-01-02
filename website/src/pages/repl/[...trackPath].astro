@@ -1,10 +1,9 @@
 ---
 // Dynamic REPL page for tracks with folder support: /repl/folder1/folder2/track-name
 import HeadCommon from '../../components/HeadCommon.astro';
-import { Repl } from '../../repl/Repl';
+import { ReplPage } from '../../repl/ReplPage';
 import { I18nProvider } from '../../components/I18nProvider';
 import { userClient } from '../api/_userClient';
-import { TreeDataTransformer } from '../../lib/TreeDataTransformer';
 import { parseTrackUrlPath, findTrackByFolderAndSlug } from '../../lib/slugUtils';
 import { randomTrackUrl } from '../../lib/randomTrack';
 
@@ -68,10 +67,11 @@ try {
       if (user && !userError) {
         console.log('REPL SSR - User verified:', user.id);
 
-        // Get tracks from database
+        // Names and folders only, to resolve the URL. Never the code: parsing and rendering an 11 MB
+        // library here went over the Worker's CPU limit, and the page answered 503.
         const { data: tracksData, error: tracksError } = await supabase
           .from('tracks')
-          .select('*')
+          .select('id, name, folder, is_multitrack')
           .eq('user_id', user.id)
           .order('modified', { ascending: false });
 
@@ -83,19 +83,11 @@ try {
           .order('created', { ascending: true });
 
         if (!tracksError && !foldersError) {
-          // Convert to expected format
           const tracks = (tracksData || []).map(track => ({
             id: track.id,
             name: track.name,
-            code: track.code || '',
-            created: track.created,
-            modified: track.modified,
             folder: track.folder,
             isMultitrack: track.is_multitrack || false,
-            steps: track.steps || [],
-            activeStep: track.active_step || 0,
-            user_id: track.user_id,
-            version: track.updated_at,
           }));
 
           const folders = (foldersData || []).map(folder => ({
@@ -142,21 +134,22 @@ try {
             console.log('REPL SSR - SUCCESS: Target track found:', targetTrack.name, 'in folder:', targetTrack.folder || 'root', 'ID:', targetTrack.id);
             
             // Check if this is a multitrack and if we need to redirect to add step parameter
-            if (targetTrack.isMultitrack && targetTrack.steps && targetTrack.steps.length > 0) {
-              const currentUrl = new URL(Astro.request.url);
-              const stepParam = currentUrl.searchParams.get('step');
-              
+            if (targetTrack.isMultitrack) {
               // If no step parameter, redirect to include the first step
-              if (!stepParam) {
+              const { data: stepsRow } = stepParam
+                ? { data: null }
+                : await supabase.from('tracks').select('steps').eq('id', targetTrack.id).eq('user_id', user.id).maybeSingle();
+              const firstStep = Array.isArray(stepsRow?.steps) ? stepsRow.steps[0] : undefined;
+              if (firstStep?.name) {
                 const { generateTrackUrlPath, trackNameToSlug: slugify } = await import('../../lib/slugUtils');
                 let trackUrl = generateTrackUrlPath(targetTrack.name, targetTrack.folder, foldersMap);
-                const firstStepSlug = slugify(targetTrack.steps[0].name);
+                const firstStepSlug = slugify(firstStep.name);
                 trackUrl = `${trackUrl}?step=${firstStepSlug}`;
                 
                 console.log('REPL SSR - Multitrack without step parameter, redirecting to:', trackUrl);
                 return Astro.redirect(trackUrl);
               }
-            } else if (!targetTrack.isMultitrack) {
+            } else {
               // If this is NOT a multitrack but has a step parameter, redirect to remove it
               const currentUrl = new URL(Astro.request.url);
               const stepParam = currentUrl.searchParams.get('step');
@@ -174,19 +167,11 @@ try {
             targetTrackSlug = trackSlug;
           }
 
-          // Transform to hierarchical tree structure for tracksStore
-          const tree = TreeDataTransformer.transformToTree(tracks, folders);
-
-          // Provide both formats for compatibility
           ssrData = {
-            // Flat format for useSupabaseFileManager
-            tracks,
-            folders,
-            // Hierarchical format for tracksStore
-            hierarchical: {
-              id: 'root' as const,
-              children: tree.root.children || []
-            },
+            // The browser loads the library itself (lib/loadLibrary.ts, repl/ReplPage.tsx)
+            libraryPending: true,
+            tracks: [],
+            folders: [],
             // Target track ID for direct loading (legacy)
             targetTrackId: targetTrackId,
             // Target track slug for matching by name
@@ -204,14 +189,14 @@ try {
             folderPath,
             trackSlug,
             stepName: targetStepName,
-            format: 'both'
+            format: 'target only'
           });
         } else {
           console.error('REPL SSR - Database error:', tracksError || foldersError);
         }
       } else if (userError && !isInvalidSessionError(userError)) {
         // Supabase unreachable / 5xx (getUser returns AuthRetryableFetchError): the session may be
-        // fine, so don't sign the user out. Render without SSR data; the client loads it via the API.
+        // fine, so don't sign the user out. The browser loads the library itself.
         console.error('REPL SSR - Could not verify the session (auth service error), rendering without SSR data:', userError);
       } else {
         console.log('REPL SSR - User verification failed, redirecting to login:', userError?.message || 'No user');
@@ -230,18 +215,17 @@ try {
   console.error('REPL SSR - Error fetching data:', error);
 }
 
-// If no SSR data but we have a track path, pass it along
-if (!ssrData && (folderPath || trackSlug)) {
+// The lookup failed: the browser loads the library and finds the track by its URL. Never an empty
+// library without `libraryPending`, which the REPL would take for the real one.
+if (!ssrData) {
   ssrData = {
+    libraryPending: true,
     tracks: [],
     folders: [],
-    hierarchical: {
-      id: 'root' as const,
-      children: []
-    },
     targetTrackId: null,
-    targetTrackSlug: trackSlug,
-    targetFolderPath: folderPath
+    targetTrackSlug: trackSlug || null,
+    targetFolderPath: folderPath,
+    targetStepName
   };
 }
 
@@ -258,7 +242,7 @@ const pageTitle = trackSlug
   </head>
   <body class="h-app-height bg-background m-0">
     <I18nProvider client:only="react">
-      <Repl client:only="react" ssrData={ssrData} />
+      <ReplPage client:only="react" ssrData={ssrData} />
     </I18nProvider>
   </body>
 </html>

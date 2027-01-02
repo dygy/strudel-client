@@ -15,7 +15,6 @@ vi.hoisted(() => {
 });
 
 import type { ReactNode } from 'react';
-import { TreeDataTransformer } from '@src/lib/TreeDataTransformer';
 
 const USER = { id: 'user-1', email: 'u@example.test' };
 const versionAt = (n: number) => `2026-11-03T00:00:00.${String(n).padStart(6, '0')}+00:00`;
@@ -64,6 +63,7 @@ let folderRows: Array<{ id: string; name: string; path: string; parent: string |
 let clock: number;
 let requests: string[];
 let refuse: ((request: string) => number | null) | null;
+let emptyList: boolean;
 let holds: Array<{ match: string; until: Promise<void> }>;
 
 function hold(match: string): () => void {
@@ -115,8 +115,6 @@ async function server(url: string, init: RequestInit = {}): Promise<Response> {
         rows[id] = { ...trash[id], updated_at: versionAt(++clock) };
         delete trash[id];
         return answer({ success: true, track: loaded(rows[id]) });
-      case 'tracks/list':
-        return answer(TreeDataTransformer.transformToTree(Object.values(rows).map(loaded), folderRows as never).root);
       case 'folders/delete-tree': {
         const root = folderRows.find((folder) => folder.id === id);
         if (!root) return answer({ error: 'Folder not found' }, 404);
@@ -155,7 +153,7 @@ async function server(url: string, init: RequestInit = {}): Promise<Response> {
 }
 
 function supabaseMock() {
-  const select = () => {
+  const select = (table: string) => {
     let id = '';
     const builder = {
       eq: (_column: string, value: string) => {
@@ -163,13 +161,21 @@ function supabaseMock() {
         return builder;
       },
       maybeSingle: async () => ({ data: rows[id] ?? null, error: null }),
+      // The library list: the browser reads it from Supabase itself (lib/loadLibrary.ts).
+      order: () => builder,
+      range: async () => {
+        if (table === 'tracks') requests.push('tracks/list');
+        if (refuse?.('tracks/list')) return { data: null, error: { message: 'refused' } };
+        const list = table === 'tracks' ? Object.values(rows) : folderRows;
+        return { data: emptyList ? [] : structuredClone(list), error: null, count: null };
+      },
     };
     return builder;
   };
   return {
     supabase: {
       auth: { getSession: async () => ({ data: { session: { access_token: 'token' } }, error: null }) },
-      from: () => ({ select }),
+      from: (table: string) => ({ select: () => select(table) }),
     },
   };
 }
@@ -209,7 +215,7 @@ beforeAll(async () => {
   }));
   vi.doMock('@src/lib/supabase', supabaseMock);
   vi.doMock('../../../../../lib/supabase', supabaseMock);
-  const session = async () => ({ success: true, session: { access_token: 'token' } });
+  const session = async () => ({ success: true, session: { access_token: 'token', user: USER } });
   vi.doMock('@src/lib/authUtils', () => ({ ensureValidSession: session }));
   vi.doMock('../../../../../lib/authUtils', () => ({ ensureValidSession: session }));
   vi.doMock('@strudel/webaudio', () => ({ preloadTrackSamples: async () => {} }));
@@ -296,6 +302,7 @@ beforeEach(async () => {
   versions = { 1: { code: 'old version', steps: [], is_multitrack: false, active_step: 0 } };
   trash = {};
   folderRows = [];
+  emptyList = false;
   clock = 1;
   requests = [];
   refuse = null;
@@ -856,13 +863,11 @@ describe('deleting a folder', () => {
     expect(hook.tracks.t3.folder).toBeNull();
   });
 
-  it('an unreadable list does not empty this one', async () => {
+  it.each(['refused', 'empty'])('a %s list does not empty this one', async (kind) => {
     await ask();
     rows.t4 = row('t4', 'four', { folder: 'f' });
-    const real = globalThis.fetch;
-    vi.stubGlobal('fetch', (url: string, init: RequestInit) =>
-      url.includes('tracks/list') ? Promise.resolve(answer({})) : real(url, init),
-    );
+    if (kind === 'empty') emptyList = true;
+    else refuse = (request) => (request === 'tracks/list' ? 500 : null);
     await yes();
     expect(openIds()).toEqual(['t1', 't2', 't3']);
   });

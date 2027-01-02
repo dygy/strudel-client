@@ -52,13 +52,29 @@ let settings: Record<string, unknown> = {};
 const autosave = { enabled: false, interval: 100000 };
 const autoFormatOnSave = vi.fn(async (code: string) => ({ success: true, formattedCode: `formatted ${code}` }));
 let activePattern: string | null = null;
+let libraryRows: unknown[] = [];
 
 function supabaseMock() {
-  const builder = { eq: () => builder, maybeSingle: async () => ({ data: remote, error: null }) };
+  const builder = {
+    eq: () => builder,
+    maybeSingle: async () => ({ data: remote, error: null }),
+  };
+  // The library list, which the browser reads from Supabase itself (lib/loadLibrary.ts).
+  const list = (table: string) => ({
+    ...builder,
+    eq: () => {
+      const query = {
+        ...builder,
+        order: () => query,
+        range: async () => ({ data: table === 'tracks' ? libraryRows : [], error: null, count: null }),
+      };
+      return query;
+    },
+  });
   return {
     supabase: {
       auth: { getSession: async () => ({ data: { session: { access_token: 'token' } }, error: null }) },
-      from: () => ({ select: () => builder }),
+      from: (table: string) => ({ select: () => list(table) }),
     },
   };
 }
@@ -91,7 +107,7 @@ beforeAll(async () => {
   }));
   vi.doMock('@src/lib/supabase', supabaseMock);
   vi.doMock('../../../../../lib/supabase', supabaseMock);
-  const session = async () => ({ success: true, session: { access_token: 'token' } });
+  const session = async () => ({ success: true, session: { access_token: 'token', user: USER } });
   vi.doMock('@src/lib/authUtils', () => ({ ensureValidSession: session }));
   vi.doMock('../../../../../lib/authUtils', () => ({ ensureValidSession: session }));
   vi.doMock('@strudel/webaudio', () => ({ preloadTrackSamples: async () => {} }));
@@ -188,6 +204,7 @@ beforeEach(() => {
   trackVersions.reset();
   trackConflictStore.set(null);
   remote = null;
+  libraryRows = [];
   settings = {};
   autosave.enabled = false;
   autosave.interval = 100000;
@@ -1101,11 +1118,8 @@ describe('findings from the review of this work', () => {
   }, 9000);
 
   it('a fallback load seeds the baseline and reconciles, like every other load', async () => {
-    const tree = {
-      id: 'root',
-      children: [{ ...multi({ activeStep: 1, code: 'old edits' }), type: 'track', version: V1 }],
-    };
-    fetchMock.mockImplementation(async () => new Response(JSON.stringify(tree), { status: 200 }));
+    const { isMultitrack, activeStep, ...fields } = multi({ activeStep: 1, code: 'old edits' });
+    libraryRows = [{ ...fields, is_multitrack: isMultitrack, active_step: activeStep, updated_at: V1 }];
     await mount([]);
     await React.act(async () => {
       await hook.loadDataFromSupabase();
