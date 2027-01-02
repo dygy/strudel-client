@@ -18,6 +18,9 @@ const SECTIONS: Array<[namespace: string, section: string]> = [
   ['settings', 'connectedAssistants'],
   ['settings', 'assistantControl'],
   ['files', 'trackConflict'],
+  // Spec 034
+  ['files', 'trackHistory'],
+  ['files', 'trash'],
 ];
 /** A product's name reads the same in every language. */
 const SAME_EVERYWHERE = new Set(['settings:connectedAssistants.claudeCodeTitle']);

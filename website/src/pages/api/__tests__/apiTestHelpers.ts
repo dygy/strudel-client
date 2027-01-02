@@ -39,6 +39,8 @@ interface FakeState {
   failUpdate?: (table: string, data: Row, filters: Array<[string, unknown]>) => string | null;
   /** auth.admin.listUsers() result */
   authUsers: Row[];
+  /** Database functions by name; one not listed answers with an error, like PostgREST. */
+  functions: Record<string, (args: Row) => Row[]>;
 }
 
 const state: FakeState = {
@@ -47,6 +49,7 @@ const state: FakeState = {
   inserts: [],
   mutations: [],
   authUsers: [],
+  functions: {},
 };
 
 /** The value of an `.in(column, values)` filter. */
@@ -57,11 +60,14 @@ export class InList {
 function queryBuilder(table: string) {
   let rows: Row[] | undefined;
   let filters: Array<[string, unknown]> = [];
+  let atLeast: Array<[string, string]> = [];
   let inserted: Row[] | undefined;
   let mutation: FakeState['mutations'][number] | undefined;
   let updateData: Row | undefined;
 
-  const matches = (r: Row) => filters.every(([k, v]) => (v instanceof InList ? v.values.includes(r[k]) : r[k] === v));
+  const matches = (r: Row) =>
+    filters.every(([k, v]) => (v instanceof InList ? v.values.includes(r[k]) : r[k] === v)) &&
+    atLeast.every(([k, v]) => r[k] >= v);
   const result = () => {
     if (inserted) return { data: inserted, error: null };
     if (updateData) {
@@ -95,6 +101,11 @@ function queryBuilder(table: string) {
       if (mutation) mutation.filters = filters;
       return builder;
     }),
+    gte: vi.fn((col: string, val: string) => {
+      atLeast = [...atLeast, [col, val]];
+      return builder;
+    }),
+    limit: vi.fn(() => builder),
     insert: vi.fn((data: Row | Row[]) => {
       inserted = Array.isArray(data) ? data : [data];
       state.inserts.push({ table, rows: inserted });
@@ -158,6 +169,11 @@ export const supabaseFake = {
     },
   },
   from: vi.fn(defaultFrom),
+  rpc: vi.fn(async (name: string, args: Row) =>
+    state.functions[name]
+      ? { data: state.functions[name](args), error: null }
+      : { data: null, error: { code: 'PGRST202', message: `no function ${name}` } },
+  ),
 };
 
 export const createClientMock = vi.fn((..._args: unknown[]) => supabaseFake);
@@ -171,6 +187,8 @@ export function resetSupabaseFake(): void {
   state.mutations = [];
   state.authUsers = [];
   state.failUpdate = undefined;
+  state.functions = {};
+  supabaseFake.rpc.mockClear();
   supabaseFake.auth.getUser.mockClear();
   supabaseFake.auth.admin.listUsers.mockClear();
   // The config runs files with isolate:false, so an override left by one file would leak into

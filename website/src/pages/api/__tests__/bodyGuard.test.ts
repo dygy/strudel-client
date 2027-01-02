@@ -11,6 +11,10 @@ import { PUT as folderUpdate } from '../folders/update';
 import { POST as trackCreate } from '../tracks/create';
 import { DELETE as trackDelete } from '../tracks/delete';
 import { PUT as trackUpdate } from '../tracks/update';
+import { POST as historyRestore } from '../tracks/history/restore';
+import { POST as trashRestore } from '../tracks/trash/restore';
+import { POST as folderDeleteTree } from '../folders/delete-tree';
+import { DELETE as trashPurge } from '../tracks/trash/purge';
 
 vi.mock('@supabase/supabase-js', async () => {
   const helpers = await import('./apiTestHelpers');
@@ -43,6 +47,15 @@ const routes = [
     method: 'PUT',
     ok: { trackId: 't1', updates: { code: 's("bd")' } },
   },
+  {
+    name: 'POST tracks/history/restore',
+    handler: historyRestore,
+    method: 'POST',
+    ok: { trackId: 't1', versionId: 7, expectedVersion: '2026-11-03T00:09:28.401191+00:00' },
+  },
+  { name: 'POST tracks/trash/restore', handler: trashRestore, method: 'POST', ok: { trackId: 't1' } },
+  { name: 'POST folders/delete-tree', handler: folderDeleteTree, method: 'POST', ok: { folderId: 'f1' } },
+  { name: 'DELETE tracks/trash/purge', handler: trashPurge, method: 'DELETE', ok: { trackId: 't1' } },
 ] as const;
 
 const url = 'http://test/api/route';

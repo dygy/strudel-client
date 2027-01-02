@@ -3,6 +3,7 @@ import {
   ArrowDownTrayIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ClockIcon,
   DocumentIcon,
   FolderIcon,
   FolderOpenIcon,
@@ -85,13 +86,15 @@ interface FileTreeProps {
   onTrackRename?: (trackId: string) => void;
   onTrackDelete?: (trackId: string) => void;
   onTrackDuplicate?: (track: Track) => void;
+  /** Its kept versions (spec 034). Absent in the read-only view. */
+  onTrackHistory?: (track: Track) => void;
   onTrackInfo: (track: Track) => void;
   onTrackDownload: (track: Track) => void;
   onFolderDownload: (folderPath: string) => void;
   onTrackCreate?: (parentPath?: string) => void;
   onFolderCreate?: (parentPath?: string) => void;
   onFolderRename?: (folderPath: string) => void;
-  onFolderDelete?: (folderPath: string) => void;
+  onFolderDelete?: (folderId: string) => void;
   onMoveItem?: (itemId: string, itemType: 'track' | 'folder', targetPath: string) => void;
   renamingTrack: string | null;
   renamingFolder: string | null;
@@ -122,6 +125,7 @@ export function FileTree({
   onTrackRename,
   onTrackDelete,
   onTrackDuplicate,
+  onTrackHistory,
   onTrackInfo,
   onTrackDownload,
   onFolderDownload,
@@ -472,6 +476,13 @@ export function FileTree({
           onClick: () => onTrackDuplicate?.(track),
         },
       );
+      if (onTrackHistory) {
+        baseItems.push({
+          label: t('files:trackHistory.menu'),
+          icon: <ClockIcon className="w-4 h-4" />,
+          onClick: () => onTrackHistory(track),
+        });
+      }
       // Spec 022: into the open set, or a chooser (this is the array the menu gets).
       if (setPlayer?.enabled) {
         baseItems.push({
@@ -593,7 +604,8 @@ export function FileTree({
         {
           label: t('files:delete'),
           icon: <TrashIcon className="w-4 h-4" />,
-          onClick: () => onFolderDelete?.(folderPath),
+          // By id: deleting is for real, and two older folders can share one path.
+          onClick: () => onFolderDelete?.(folder.id),
         },
       );
     }

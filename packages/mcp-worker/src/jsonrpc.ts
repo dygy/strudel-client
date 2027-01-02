@@ -25,7 +25,7 @@ To write a pattern: look functions up with lookup_function and search_functions,
 
 To change something: read it first. A change names the version it read, and is refused with version_conflict if the item has changed since, for instance because the user kept typing. Read it again, and apply your change to what is there now.
 
-Deleting is permanent, and there is no trash. Ask the user first.
+Ask the user before deleting. A deleted track stays in their trash for 30 days, and the version of a track that a change replaces is kept in its history. Only the user can restore either, in the app. A deleted folder is gone for good.
 
 To control music that's playing: list_tabs, then update_code, play, stop or open_track. These act on a tab the user has allowed, and they are heard at once on the user's speakers.
 

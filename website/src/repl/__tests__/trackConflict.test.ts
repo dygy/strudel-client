@@ -1058,13 +1058,23 @@ describe('a deleted track', () => {
 });
 
 describe('deleting in this tab', () => {
-  it('drops the draft and the notice: the user chose that', async () => {
+  it('drops the notice, and keeps a draft the server never got', async () => {
     await open();
     world.editor = 'typed';
     world.remote = { status: 'found', value: server('theirs', V2) };
     await controller.check();
-    controller.trackDeletedHere('t1');
+    // Not on the server, so not in the trash either: this draft is the only copy.
+    controller.trackDeletedHere('t1', server('theirs', V2));
     expect(notice()).toBeNull();
+    expect(draftCount(world)).toBe(1);
+    await controller.offerOrphanDrafts(new Set());
+    expect(notice()).toMatchObject({ trackId: 't1', kind: 'deleted' });
+  });
+
+  it('deleting a track takes along a draft the server holds (spec 034)', async () => {
+    await open();
+    controller.keepDraft('t1', 'saved');
+    controller.trackDeletedHere('t1', server('saved', V2));
     expect(draftCount(world)).toBe(0);
   });
 });

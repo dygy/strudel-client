@@ -364,3 +364,40 @@ describe('adoptIfSameContent (a rename this tab sent)', () => {
     expect(versionMod.trackVersions.get('t1')?.version).toBe(V1);
   });
 });
+
+describe('restoring an older version (spec 034)', () => {
+  it('names the version the save queued before it made', async () => {
+    fetchMock.mockResolvedValueOnce(ok(row('b', V2))).mockResolvedValueOnce(ok(row('old', V3)));
+    const save = api.secureApi.updateTrack('t1', { code: 'b' });
+    const restored = api.secureApi.restoreTrackVersion('t1', 7);
+    await save;
+    await expect(restored).resolves.toMatchObject({ code: 'old', version: V3 });
+    expect(sentBodies()[1]).toEqual({ trackId: 't1', versionId: 7, expectedVersion: V2 });
+    expect(versionMod.trackVersions.get('t1')).toMatchObject({ version: V3, code: 'old' });
+  });
+
+  it('refuses a save asked for before it was done: its text is from before the restore', async () => {
+    fetchMock.mockResolvedValueOnce(ok(row('old', V2))).mockResolvedValueOnce(ok(row('stale', V3)));
+    const restored = api.secureApi.restoreTrackVersion('t1', 7);
+    const save = api.secureApi.updateTrack('t1', { code: 'stale' });
+    await restored;
+    await expect(save).rejects.toBeInstanceOf(versionMod.VersionConflictError);
+    expect(fetchMock).toHaveBeenCalledOnce();
+
+    await api.secureApi.updateTrack('t1', { code: 'typed after' });
+    expect(sentBodies()[1]).toMatchObject({ updates: { code: 'typed after' }, expectedVersion: V2 });
+  });
+
+  it('a refused restore changes nothing here, and does not block the save behind it', async () => {
+    fetchMock.mockResolvedValueOnce(conflict({ version: V2, code: 'theirs', steps: [] }));
+    await expect(api.secureApi.restoreTrackVersion('t1', 7)).rejects.toMatchObject({ current: { code: 'theirs' } });
+    expect(versionMod.trackVersions.get('t1')?.version).toBe(V1);
+    expect(versionMod.trackVersions.restoreCount('t1')).toBe(0);
+  });
+
+  it('while a conflict is open, nothing leaves the tab', async () => {
+    versionMod.trackVersions.pause('t1');
+    await expect(api.secureApi.restoreTrackVersion('t1', 7)).rejects.toBeInstanceOf(versionMod.VersionConflictError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

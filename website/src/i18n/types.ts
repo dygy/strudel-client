@@ -147,6 +147,52 @@ export interface FilesTranslations {
   loadingTracksDescription: string;
 
   // Nested objects for better organization
+  // Spec 034
+  trackHistory: {
+    menu: string;
+    title: string;
+    loading: string;
+    loadFailed: string;
+    retry: string;
+    empty: string;
+    choose: string;
+    changes: string;
+    code: string;
+    legend: string;
+    same: string;
+    stepAdded: string;
+    stepRemoved: string;
+    stepRenamed: string;
+    tooLong: string;
+    back: string;
+    restore: string;
+    restoring: string;
+    restored: string;
+    restoredOpen: string;
+    failed: string;
+    busy: string;
+  };
+  trash: {
+    title: string;
+    note: string;
+    empty: string;
+    loadFailed: string;
+    deletedAt: string;
+    daysLeft: string;
+    deleteForever: string;
+    emptyTrash: string;
+    confirmOne: string;
+    confirmAll: string;
+    restored: string;
+    restoreFailed: string;
+    deleteFailed: string;
+    trackGoesThere: string;
+    folderGoesThere: string;
+    notSaved: string;
+    notSavedConflict: string;
+    folderChanged: string;
+  };
+
   errors: {
     loadFailed: string;
     createTrackFailed: string;

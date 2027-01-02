@@ -1,5 +1,6 @@
 import { registerStepSelect, registerTrackSelect } from '../../assistantControl/openTrack';
 import React from 'react';
+import { ArchiveBoxIcon } from '@heroicons/react/24/outline';
 import { FileTree } from './FileTree';
 import { InfoModal } from '../ui/InfoModal';
 import { ConfirmModal } from '../ui/ConfirmModal';
@@ -14,13 +15,17 @@ import { setActivePattern } from '@src/user_pattern_utils';
 import { useTracks } from '@src/hooks/useTracks';
 
 // Import our new components and hooks
+import { NO_FOLDER_CONTENTS, type FolderContents } from './hooks/useSupabaseFileManager';
 import { useFileManagerOperations } from './hooks/useFileManagerOperations';
 import { FileManagerHeader } from './components/FileManagerHeader';
 import { FileManagerFooter } from './components/FileManagerFooter';
 import { DragDropOverlay } from './components/DragDropOverlay';
+import { TrackHistoryDialog } from '../history/TrackHistoryDialog';
+import { TrashDialog } from '../history/TrashDialog';
+import { findFolderByPathOrId } from '@src/lib/folderRename';
 import { ImportConflictModal } from '../ui/ImportConflictModal';
 import type { ImportConflict } from '../ui/ImportConflictModal.types';
-import type { Track } from './types/fileManager';
+import type { Folder, Track } from './types/fileManager';
 import { nanoid } from 'nanoid';
 import { isZipJunk } from '@src/lib/zipJunk';
 import { folderOutsideMultitracks, orderStepFiles } from '@src/lib/multitrackZip';
@@ -71,6 +76,10 @@ export function FileManagerRefactored({
     items: Array<{ label: string; value: string }>;
   }>({ title: '', items: [] });
 
+  // Spec 034
+  const [historyTrackId, setHistoryTrackId] = React.useState<string | null>(null);
+  const [showTrash, setShowTrash] = React.useState(false);
+
   // Import conflict state
   const [importConflicts, setImportConflicts] = React.useState<ImportConflict[]>([]);
   const [currentConflictIndex, setCurrentConflictIndex] = React.useState(0);
@@ -103,6 +112,7 @@ export function FileManagerRefactored({
           renamingStep: null,
           renameValue: '',
           folderToDelete: null,
+          folderContents: NO_FOLDER_CONTENTS,
           setTracks: () => {},
           setFolders: () => {},
           setSelectedTrack: () => {},
@@ -182,6 +192,11 @@ export function FileManagerRefactored({
   // Don't show any loading states or authentication messages
   // Just use the regular FileManager functionality
 
+  const folderContents: FolderContents = fileManagerState.folderContents;
+  // Spec 034: neither history nor trash in the read-only view.
+  const trackHistory = readOnly ? undefined : fileManagerState.trackHistory;
+  const historyTrack = historyTrackId ? (fileManagerState.tracks[historyTrackId] as Track | undefined) : undefined;
+
   const handleTrackInfo = (track: any) => {
     setInfoModalData({
       title: `${t('files:trackProperties')} - ${track.name}`,
@@ -235,6 +250,16 @@ export function FileManagerRefactored({
               icon: <span>🗑️</span>,
               onClick: () => fileManagerState.setShowDeleteAllModal(true),
               className: 'text-red-400 hover:text-red-300',
+            },
+          ]
+        : []),
+      // Also with nothing left in the library: that's when it's needed most.
+      ...(trackHistory
+        ? [
+            {
+              label: t('files:trash.title'),
+              icon: <ArchiveBoxIcon className="w-4 h-4" />,
+              onClick: () => setShowTrash(true),
             },
           ]
         : []),
@@ -1276,6 +1301,7 @@ export function FileManagerRefactored({
           onTrackRename={readOnly ? undefined : operations.handleTrackRename}
           onTrackDelete={readOnly ? undefined : operations.deleteTrack}
           onTrackDuplicate={readOnly ? undefined : operations.duplicateTrack}
+          onTrackHistory={trackHistory ? (track) => setHistoryTrackId(track.id) : undefined}
           onTrackInfo={handleTrackInfo}
           onTrackDownload={operations.downloadTrack}
           onFolderDownload={operations.downloadFolder}
@@ -1330,6 +1356,26 @@ export function FileManagerRefactored({
         items={infoModalData.items}
       />
 
+      {trackHistory && historyTrack && (
+        <TrackHistoryDialog
+          key={historyTrack.id}
+          trackId={historyTrack.id}
+          trackName={historyTrack.name}
+          isOpen={fileManagerState.selectedTrack === historyTrack.id}
+          history={trackHistory}
+          onClose={() => setHistoryTrackId(null)}
+        />
+      )}
+      {trackHistory && showTrash && (
+        <TrashDialog
+          folderName={(folder) =>
+            findFolderByPathOrId(fileManagerState.folders as Record<string, Folder>, folder)?.path ?? null
+          }
+          restore={trackHistory.restoreDeleted}
+          onClose={() => setShowTrash(false)}
+        />
+      )}
+
       <ImportConflictModal
         isOpen={showConflictModal}
         onClose={() => {
@@ -1354,7 +1400,7 @@ export function FileManagerRefactored({
         title={t('files:deleteTrack')}
         message={`${t('files:confirmDeleteTrack')} "${
           fileManagerState.trackToDelete ? fileManagerState.tracks[fileManagerState.trackToDelete]?.name : ''
-        }"? ${t('files:actionCannotBeUndone')}`}
+        }"? ${t('files:trash.trackGoesThere')}`}
         confirmText={t('common:delete')}
         cancelText={t('common:cancel')}
         variant="danger"
@@ -1365,26 +1411,38 @@ export function FileManagerRefactored({
         onClose={() => {
           fileManagerState.setShowDeleteFolderModal(false);
           fileManagerState.setFolderToDelete(null);
-          fileManagerState.setFolderContents({ subfolders: [], tracks: [] });
+          fileManagerState.setFolderContents(NO_FOLDER_CONTENTS);
         }}
         onConfirm={operations.confirmFolderDelete}
         title={t('files:deleteFolder')}
         message={
           fileManagerState.folderToDelete ? (
-            <div>
+            <div data-testid="delete-folder">
+              {folderContents.changed && (
+                <p role="alert" className="mb-2 font-semibold">
+                  {t('files:trash.folderChanged')}
+                </p>
+              )}
               <p>
-                {t('files:confirmDeleteFolder')} "{fileManagerState.folders[fileManagerState.folderToDelete]?.name}"?
+                {t('files:confirmDeleteFolder')} "
+                {folderContents.folders.find((folder) => folder.id === fileManagerState.folderToDelete)?.name}"?
               </p>
-              <p className="mt-2 text-sm text-gray-400">{t('files:folderContainsItems')}:</p>
-              <ul className="mt-1 text-sm text-gray-300 list-disc list-inside">
-                {fileManagerState.folderContents.subfolders.map((name) => (
-                  <li key={name}>📁 {name}</li>
-                ))}
-                {fileManagerState.folderContents.tracks.map((name) => (
-                  <li key={name}>📄 {name}</li>
-                ))}
-              </ul>
-              <p className="mt-2 text-sm text-red-400">{t('files:actionCannotBeUndone')}</p>
+              {folderContents.folders.length + folderContents.tracks.length > 1 && (
+                <>
+                  <p className="mt-2 text-sm text-gray-400">{t('files:folderContainsItems')}:</p>
+                  <ul className="mt-1 text-sm text-gray-300 list-disc list-inside max-h-60 overflow-y-auto">
+                    {folderContents.folders
+                      .filter((folder) => folder.id !== fileManagerState.folderToDelete)
+                      .map((folder) => (
+                        <li key={folder.id}>📁 {folder.name}</li>
+                      ))}
+                    {folderContents.tracks.map((track) => (
+                      <li key={track.id}>📄 {track.name}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+              <p className="mt-2 text-sm text-red-400">{t('files:trash.folderGoesThere')}</p>
             </div>
           ) : (
             ''

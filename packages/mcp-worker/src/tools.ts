@@ -211,7 +211,7 @@ const ALL: Tool[] = [
     name: 'set_track_steps',
     title: "Set a multitrack's steps",
     description:
-      'Replaces the steps of a track, in the order given: add, change and reorder. Keep each step you are keeping by giving its ref from get_track as its id. Dropping a step deletes it permanently, so it is refused unless removeSteps lists its ref: ask the user first. At least one existing step has to stay. A plain track becomes a multitrack, and its code has to be in one of the steps.',
+      'Replaces the steps of a track, in the order given: add, change and reorder. Keep each step you are keeping by giving its ref from get_track as its id. Dropping a step deletes it, so it is refused unless removeSteps lists its ref: ask the user first. At least one existing step has to stay. A plain track becomes a multitrack, and its code has to be in one of the steps.',
     inputSchema: input(
       {
         trackId: id,
@@ -273,7 +273,8 @@ const ALL: Tool[] = [
   {
     name: 'delete_track',
     title: 'Delete a track',
-    description: 'Permanently deletes one track. There is no trash: ask the user first.',
+    description:
+      "Deletes one track. It stays in the user's trash for 30 days, and only the user can restore it from there: ask the user first.",
     inputSchema: input({ trackId: id, expectedVersion: version }, ['trackId', 'expectedVersion']),
     outputSchema: deleted,
     annotations: DESTROY,
@@ -282,7 +283,8 @@ const ALL: Tool[] = [
   {
     name: 'delete_step',
     title: 'Delete a multitrack step',
-    description: 'Permanently deletes one step of a multitrack. There is no trash: ask the user first.',
+    description:
+      'Deletes one step of a multitrack. The track as it was is kept in its history, and only the user can restore it from there: ask the user first.',
     inputSchema: input({ trackId: id, expectedVersion: version, stepIndex: { type: 'integer', minimum: 0 } }, [
       'trackId',
       'expectedVersion',

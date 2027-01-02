@@ -4,8 +4,8 @@ import { getActivePattern, setActivePattern, useActivePattern } from '@src/user_
 import { toastActions } from '@src/stores/toastStore';
 import { useTranslation } from '@src/i18n';
 import { useAuth } from '@src/hooks/useAuth';
-import { ApiError, db, type Folder, type Track, secureApi } from '@src/lib/secureApi.ts';
-import { trackVersions, VersionConflictError } from '../../../trackVersion';
+import { ApiError, db, type Folder, type FolderTree, type Track, secureApi } from '@src/lib/secureApi.ts';
+import { trackVersions, VersionConflictError, type ServerTrack } from '../../../trackVersion';
 import {
   activeStepIndex,
   consistentNewTrack,
@@ -15,8 +15,8 @@ import {
   saveFieldsFor,
   stepsWithText,
 } from '@src/lib/multitrack';
-import { useTrackConflict } from '../../../hooks/useTrackConflict';
-import type { TrackConflictController, TrackDraft } from '../../../trackConflict';
+import { readServerTrack, useTrackConflict } from '../../../hooks/useTrackConflict';
+import { editorCodeFor, type TrackConflictController, type TrackDraft } from '../../../trackConflict';
 import { getEditorInstance, setPendingCode } from '@src/stores/editorStore.ts';
 import { tracksStore, tracksActions } from '@src/stores/tracksStore.ts';
 import { nanoid } from 'nanoid';
@@ -71,9 +71,55 @@ const getCurrentTrackIdFromURL = (
   return track?.id || null;
 };
 
-// Helper: Convert array to record keyed by id
 const EDITOR_LOADED_CHECK_MS = 100;
 
+/** How long a restore waits for a save in flight, or for the editor to load, before it gives up. */
+const SETTLE_TIMEOUT_MS = 15_000;
+const SETTLE_POLL_MS = 50;
+/** How long a delete waits to see the editor hold the track, before it saves whatever differs. */
+const EDITOR_LOAD_WAIT_MS = 1000;
+
+/**
+ * What became of a restore of an older version (spec 034). `conflict`: nothing written, and the open
+ * track's "changed elsewhere" notice is up. `changed`: nothing written, and the track, which isn't open,
+ * now shows what the server has. `failed`: not restored, as far as this tab knows.
+ */
+export type RestoreOutcome = 'restored' | 'conflict' | 'changed' | 'failed';
+
+/** What the folder dialog asks about, as the server listed it. `changed`: it isn't what was shown before. */
+export interface FolderContents {
+  folders: FolderTree['folders'];
+  tracks: FolderTree['tracks'];
+  changed: boolean;
+}
+export const NO_FOLDER_CONTENTS: FolderContents = { folders: [], tracks: [], changed: false };
+
+/** Loaded rows with the fields this app uses, and no others. */
+const libraryRows = (trackRows: Track[], folderRows: Folder[]) => ({
+  tracks: trackRows.map((track) => ({
+    id: track.id,
+    name: track.name,
+    code: track.code || '',
+    created: track.created,
+    modified: track.modified,
+    folder: track.folder,
+    isMultitrack: track.isMultitrack || false,
+    steps: track.steps || [],
+    activeStep: track.activeStep || 0,
+    user_id: track.user_id,
+    version: track.version,
+  })),
+  folders: folderRows.map((folder) => ({
+    id: folder.id,
+    name: folder.name,
+    path: folder.path,
+    parent: folder.parent,
+    created: folder.created,
+    user_id: folder.user_id,
+  })),
+});
+
+// Helper: Convert array to record keyed by id
 const arrayToRecord = <T extends { id: string }>(items: T[]): Record<string, T> =>
   Object.fromEntries(items.map((item) => [item.id, item]));
 
@@ -135,7 +181,7 @@ const UNAUTHENTICATED_STATIC_STATE = {
   trackToDelete: null,
   showDeleteFolderModal: false,
   folderToDelete: null,
-  folderContents: { subfolders: [] as string[], tracks: [] as string[] },
+  folderContents: NO_FOLDER_CONTENTS,
   showDeleteAllModal: false,
   isCreatingStep: false,
   newStepName: '',
@@ -171,6 +217,7 @@ const UNAUTHENTICATED_STATIC_STATE = {
   createFolder: asyncNoopNull,
   deleteTrack: asyncNoopFalse,
   deleteAllTracks: asyncNoopFalse,
+  deleteFolderTree: asyncNoopNull,
   loadDataFromSupabase: asyncNoopVoid,
   refreshFromSupabase: asyncNoopVoid,
   autosaveTimerRef: { current: null },
@@ -227,10 +274,7 @@ export function useSupabaseFileManager(
   const [trackToDelete, setTrackToDelete] = useState<string | null>(null);
   const [showDeleteFolderModal, setShowDeleteFolderModal] = useState(false);
   const [folderToDelete, setFolderToDelete] = useState<string | null>(null);
-  const [folderContents, setFolderContents] = useState<{ subfolders: string[]; tracks: string[] }>({
-    subfolders: [],
-    tracks: [],
-  });
+  const [folderContents, setFolderContents] = useState<FolderContents>(NO_FOLDER_CONTENTS);
   const [showDeleteAllModal, setShowDeleteAllModal] = useState(false);
 
   // Step creation state
@@ -287,6 +331,11 @@ export function useSupabaseFileManager(
   // The latest save started by a page exit, for a sign-out that has to wait for it.
   const unloadSaveRef = useRef<Promise<void>>(Promise.resolve());
   const leavingRef = useRef(false);
+  // Tracks with an older version being put back (spec 034). Until that's answered nothing else writes
+  // them: what the editor holds is the text being replaced.
+  const restoringRef = useRef<Set<string>>(new Set());
+  // Tracks being deleted: a save landing afterwards would report the track as gone.
+  const deletingRef = useRef<Set<string>>(new Set());
   const unsavedEditForRef = useRef<() => { trackId: string; track: Track; text: string } | null>(() => null);
 
   // Hooks
@@ -408,30 +457,7 @@ export function useSupabaseFileManager(
           const { tracks: tracksData, folders: foldersData } = await secureApi.getTracks();
 
           if (tracksData && foldersData) {
-            // Convert to expected format
-            const tracks = tracksData.map((track) => ({
-              id: track.id,
-              name: track.name,
-              code: track.code || '',
-              created: track.created,
-              modified: track.modified,
-              folder: track.folder,
-              isMultitrack: track.isMultitrack || false,
-              steps: track.steps || [],
-              activeStep: track.activeStep || 0,
-              user_id: track.user_id,
-              version: track.version,
-            }));
-
-            const folders = foldersData.map((folder) => ({
-              id: folder.id,
-              name: folder.name,
-              path: folder.path,
-              parent: folder.parent,
-              created: folder.created,
-              user_id: folder.user_id,
-            }));
-
+            const { tracks, folders } = libraryRows(tracksData, foldersData);
             const tracksObj = arrayToRecord(tracks);
             const foldersObj = arrayToRecord(folders);
 
@@ -868,6 +894,9 @@ export function useSupabaseFileManager(
 
       const currentCode = editorText();
 
+      // Being replaced by an older version, and saved before that began (see restoreVersion).
+      if (restoringRef.current.has(trackId) || deletingRef.current.has(trackId)) return false;
+
       // A conflict is open for this track: nothing is written until the user chooses. This is where
       // autosave, Cmd+S, save-before-switch and emergency save all meet, and the text is kept.
       if (trackVersions.isPaused(trackId)) {
@@ -1044,6 +1073,12 @@ export function useSupabaseFileManager(
       }
       if (trackVersions.isPaused(trackId)) {
         toastActions.warning(t('files:trackConflict.message'));
+        return null;
+      }
+      if (deletingRef.current.has(trackId)) return null;
+      // Steps built from the content a restore is replacing. A plain step switch writes nothing, so it may.
+      if (restoringRef.current.has(trackId) && !quiet) {
+        toastActions.warning(t('files:trackHistory.busy'));
         return null;
       }
 
@@ -1651,6 +1686,88 @@ export function useSupabaseFileManager(
     [user, t, checkAuth, setFolders, folders],
   );
 
+  /**
+   * True once everything typed in this track is on the server, or in a draft because the user left it.
+   * A save's own `false` also means "no changes", so this asks what is still unsaved instead.
+   */
+  const settleEdits = async (trackId: string, { deleting = false } = {}): Promise<boolean> => {
+    const startedAt = Date.now();
+    let saves = 0;
+    while (Date.now() - startedAt < SETTLE_TIMEOUT_MS) {
+      const autosaveContext = getTrackAutosaveContext(trackId);
+      const isOpen = selectedTrackRef.current === trackId;
+      // The editor hasn't been seen holding this track yet: a page load, or text typed right after one.
+      let unseen = isOpen && !autosaveContext.lastSavedTimestamp;
+      if (unseen && deleting && !autosaveContext.isAutosaving) {
+        const text = editorText();
+        if (!text.trim() || text === tracksRef.current[trackId]?.code) return true;
+        unseen = Date.now() - startedAt < EDITOR_LOAD_WAIT_MS;
+      } else if (
+        isOpen &&
+        !unseen &&
+        !autosaveContext.isAutosaving &&
+        unsavedEditForRef.current()?.trackId !== trackId
+      ) {
+        return true;
+      }
+      if (!isOpen && !autosaveContext.isAutosaving) return true;
+      if (autosaveContext.isAutosaving || unseen) {
+        await new Promise((resolve) => setTimeout(resolve, SETTLE_POLL_MS));
+        continue;
+      }
+      // More was typed during the last save. Someone typing without a pause isn't restoring or deleting.
+      if (++saves > 3) return false;
+      if (!(await saveSpecificTrack(trackId, false))) return false;
+    }
+    return false;
+  };
+
+  /** Before deleting these: the trash has to get what the user last saw. Otherwise says why not. */
+  const readyToDelete = async (trackIds: string[]): Promise<boolean> => {
+    if (trackIds.some((id) => deletingRef.current.has(id))) return false;
+    if (trackIds.some((id) => restoringRef.current.has(id))) {
+      toastActions.warning(t('files:trackHistory.busy'));
+      return false;
+    }
+    const openId = selectedTrackRef.current;
+    if (!openId || !trackIds.includes(openId) || (await settleEdits(openId, { deleting: true }))) return true;
+    const reason = trackVersions.isPaused(openId) ? 'files:trash.notSavedConflict' : 'files:trash.notSaved';
+    toastActions.error(t(reason, { name: tracksRef.current[openId]?.name ?? '' }));
+    return false;
+  };
+
+  /**
+   * Holds off saves of these tracks for the length of the request, then drops the ones it deleted from
+   * this tab. Text typed into one meanwhile isn't in the trash: it becomes a draft, which is offered.
+   */
+  const whileDeleting = async <R extends { gone?: string[]; error?: unknown }>(
+    trackIds: string[],
+    request: () => Promise<R>,
+  ): Promise<R> => {
+    const held = new Map(trackIds.map((id) => [id, trackVersions.get(id)]));
+    trackIds.forEach((id) => deletingRef.current.add(id));
+    try {
+      const answer = await request();
+      if (answer.error) throw answer.error;
+      const gone = new Set(answer.gone);
+      const typed = unsavedEditForRef.current();
+      if (typed && gone.has(typed.trackId)) conflictRef.current?.keepDraft(typed.trackId, typed.text);
+      gone.forEach((id) => {
+        conflictRef.current?.trackDeletedHere(id, held.get(id));
+        cleanupTrackAutosaveContext(id);
+        tracksActions.removeTrack(id);
+      });
+      const without = (all: Record<string, Track>) =>
+        Object.fromEntries(Object.entries(all).filter(([id]) => !gone.has(id)));
+      tracksRef.current = without(tracksRef.current);
+      setTracks(without);
+      void conflictRef.current?.offerOrphanDrafts(new Set(Object.keys(tracksRef.current)));
+      return answer;
+    } finally {
+      trackIds.forEach((id) => deletingRef.current.delete(id));
+    }
+  };
+
   const deleteTrack = useCallback(
     async (trackId: string) => {
       if (!user) {
@@ -1670,29 +1787,12 @@ export function useSupabaseFileManager(
         console.log('SupabaseFileManager - deleting track directly via Supabase:', trackId);
 
         // Delete track directly from Supabase
-        const { error } = await db.tracks.delete(trackId);
-
-        if (error) {
-          console.error('SupabaseFileManager - Error deleting track:', error);
-          throw error;
-        }
-
-        conflictRef.current?.trackDeletedHere(trackId);
-
-        // Update local state
-        setTracks((prev) => {
-          const newTracks = { ...prev };
-          delete newTracks[trackId];
-          return newTracks;
+        if (!(await readyToDelete([trackId]))) return false;
+        await whileDeleting([trackId], async () => {
+          const { error } = await db.tracks.delete(trackId);
+          // Gone already, from another tab: that's what was asked for.
+          return error && !(error instanceof ApiError && error.status === 404) ? { error } : { gone: [trackId] };
         });
-
-        // CRITICAL: Also update the global tracks store so ReplEditor can see the change
-        tracksActions.removeTrack(trackId);
-        console.log('SupabaseFileManager - global store updated, track removed:', trackId);
-
-        if (selectedTrack === trackId) {
-          setSelectedTrack(null);
-        }
 
         toastActions.success(t('files:trackDeleted'));
         return true;
@@ -1701,8 +1801,75 @@ export function useSupabaseFileManager(
         return false;
       }
     },
-    [user, selectedTrack, t, checkAuth],
+    [user, t, checkAuth, saveSpecificTrack],
   );
+
+  /** The list as the server has it, after an answer showed that this one was out of date. */
+  const refreshList = async () => {
+    const before = tracksRef.current;
+    try {
+      const answer = await secureApi.getTracks();
+      // Also what an unreadable answer looks like. A list that's out of date is better than none.
+      if (!answer.tracks.length && !answer.folders.length) return;
+      const { tracks: rows, folders: folderRows } = libraryRows(answer.tracks, answer.folders);
+      const loaded = ingestLoaded(rows);
+      const next: Record<string, Track> = {};
+      for (const [id, track] of Object.entries(loaded)) {
+        const local = tracksRef.current[id];
+        // Deleted here while this was on its way.
+        if (before[id] && !local) continue;
+        // The open track's content belongs to the editor and to the conflict check.
+        next[id] =
+          local && id === selectedTrackRef.current ? { ...local, name: track.name, folder: track.folder } : track;
+      }
+      for (const [id, track] of Object.entries(tracksRef.current)) {
+        if (!next[id] && (!before[id] || id === selectedTrackRef.current)) next[id] = track;
+      }
+      const nextFolders = arrayToRecord(folderRows);
+      tracksRef.current = next;
+      setTracks(next);
+      setFolders(nextFolders);
+      syncToGlobalStore(next, nextFolders);
+    } catch (error: unknown) {
+      console.warn('SupabaseFileManager - could not refresh the list:', error);
+    }
+  };
+
+  /**
+   * A folder and everything in it: without `expected`, what's inside; with it, deletes exactly that (the
+   * tracks go to the trash) or nothing. Null when it failed or was refused, which has been said by then.
+   */
+  const deleteFolderTree = async (
+    folderId: string,
+    expected?: { folders: string[]; tracks: string[] },
+  ): Promise<FolderTree | null> => {
+    try {
+      if (!expected) return await secureApi.deleteFolderTree(folderId);
+      if (!(await readyToDelete(expected.tracks))) return null;
+      const answer = await whileDeleting(expected.tracks, async () => {
+        const tree = await secureApi.deleteFolderTree(folderId, expected);
+        return { tree, gone: tree.status === 'deleted' ? tree.tracks.map((track) => track.id) : [] };
+      });
+      const { tree } = answer;
+      if (tree.status === 'deleted') {
+        const gone = new Set(tree.folders.map((folder) => folder.id));
+        const paths = new Set(Object.values(folders).flatMap((folder) => (gone.has(folder.id) ? [folder.path] : [])));
+        setFolders((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => !gone.has(id))));
+        // Still in there as far as this tab knows, so they were moved out elsewhere.
+        const astray = Object.values(tracksRef.current).some(
+          ({ folder }) => folder && (gone.has(folder) || paths.has(folder)),
+        );
+        if (astray) void refreshList();
+      } else {
+        void refreshList();
+      }
+      return tree;
+    } catch (error: unknown) {
+      if (error instanceof ApiError && error.status === 404) void refreshList();
+      handleApiError(error, 'Error deleting folder', setSyncError, t('files:errors.deleteFailed'));
+      return null;
+    }
+  };
 
   const deleteAllTracks = useCallback(async () => {
     if (!user) {
@@ -1724,17 +1891,16 @@ export function useSupabaseFileManager(
         return false;
       }
 
+      if (!(await readyToDelete(trackIds))) return false;
+
       console.log('SupabaseFileManager - deleting all tracks and folders directly via Supabase');
 
       // Delete all tracks directly from Supabase
       if (trackIds.length > 0) {
-        const { error: tracksError } = await db.tracks.deleteAll();
-
-        if (tracksError) {
-          console.error('Error deleting tracks:', tracksError);
-          throw tracksError;
-        }
-        trackIds.forEach((id) => conflictRef.current?.trackDeletedHere(id));
+        await whileDeleting(trackIds, async () => {
+          const { error } = await db.tracks.deleteAll();
+          return error ? { error } : { gone: trackIds };
+        });
       }
 
       // Delete all folders directly from Supabase
@@ -1777,7 +1943,7 @@ export function useSupabaseFileManager(
       handleApiError(error, 'Error deleting all tracks and folders', setSyncError, t('files:errors.deleteFailed'));
       return false;
     }
-  }, [user, tracks, folders, setTracks, setFolders, setSelectedTrack, context, t, checkAuth]);
+  }, [user, tracks, folders, setTracks, setFolders, setSelectedTrack, context, t, checkAuth, saveSpecificTrack]);
 
   // Refresh data from Supabase - useful after operations that modify data
   const refreshFromSupabase = useCallback(async () => {
@@ -1831,7 +1997,31 @@ export function useSupabaseFileManager(
   );
   // "Load the new version" keeps the user on their step, if it still exists.
   const localStep = (track: Track, server: { steps: unknown[]; activeStep?: number }) =>
-    (track.activeStep ?? 0) < server.steps.length ? track.activeStep : server.activeStep;
+    // A plain track has no step to stay on, and the text comes from the server's active one.
+    hasSteps(track as never) && (track.activeStep ?? 0) < server.steps.length ? track.activeStep : server.activeStep;
+  /** Local state and the autosave baseline take the server's copy, with `code` as the editor's text for it. */
+  const applySynced = (id: string, code: string, server: ServerTrack) => {
+    const local = tracksRef.current[id];
+    if (local) {
+      const next: Track = {
+        ...local,
+        code,
+        isMultitrack: Boolean(server.isMultitrack),
+        steps: server.steps as Track['steps'],
+        version: server.version,
+        activeStep: (server.isMultitrack ? localStep(local, server) : 0) ?? 0,
+        modified: new Date().toISOString(),
+      };
+      tracksRef.current = { ...tracksRef.current, [id]: next };
+      setTracks(tracksRef.current);
+    }
+    unsavedStepChangesRef.current.delete(id);
+    const autosaveContext = getTrackAutosaveContext(id);
+    clearTrackAutosaveTimer(id);
+    autosaveContext.lastSavedCode = code;
+    autosaveContext.lastSavedTimestamp = Date.now();
+    if (selectedTrackRef.current === id) lastSavedCodeRef.current = code;
+  };
   const trackConflict = useTrackConflict({
     userId: user?.id ?? null,
     enabled: !readOnly,
@@ -1881,30 +2071,7 @@ export function useSupabaseFileManager(
         if (error) throw error;
         markSaved(id, code, stepIndex, sent);
       },
-      applySynced: (id, code, server) => {
-        const local = tracksRef.current[id];
-        if (local) {
-          tracksRef.current = {
-            ...tracksRef.current,
-            [id]: {
-              ...local,
-              code,
-              isMultitrack: Boolean(server.isMultitrack),
-              steps: server.steps as Track['steps'],
-              version: server.version,
-              activeStep: server.isMultitrack ? localStep(local, server) : 0,
-              modified: new Date().toISOString(),
-            },
-          };
-          setTracks(tracksRef.current);
-        }
-        unsavedStepChangesRef.current.delete(id);
-        const autosaveContext = getTrackAutosaveContext(id);
-        clearTrackAutosaveTimer(id);
-        autosaveContext.lastSavedCode = code;
-        autosaveContext.lastSavedTimestamp = Date.now();
-        if (selectedTrackRef.current === id) lastSavedCodeRef.current = code;
-      },
+      applySynced,
       recreate: async (oldId: string, draft: TrackDraft, open: boolean) => {
         // The folder may have gone with it: the root is better than a folder nobody can see.
         const folderExists = Object.values(folders).some((f) => f.id === draft.folder || f.path === draft.folder);
@@ -1962,6 +2129,104 @@ export function useSupabaseFileManager(
     },
   });
   conflictRef.current = trackConflict;
+
+  // Spec 034: an older version, or a deleted track, comes back.
+
+  /** The server's copy becomes the local one, on the step the user is on. Returns the editor's text for it. */
+  const takeServerCopy = (trackId: string, server: ServerTrack): string => {
+    const local = tracksRef.current[trackId];
+    const code = editorCodeFor(server, local && hasSteps(local as never) ? activeStepIndex(local as never) : undefined);
+    applySynced(trackId, code, server);
+    const synced = tracksRef.current[trackId];
+    if (synced && tracksStore.get().tracks[trackId]) tracksActions.updateTrack(trackId, synced);
+    return code;
+  };
+
+  /**
+   * Puts an older version back. In this order: what's typed is saved (so it becomes a version itself),
+   * then every other writer of this track is held off, then the server swaps the content, then local
+   * state and the editor take it in one step. Nothing is evaluated.
+   */
+  const restoreVersion = async (trackId: string, versionId: number): Promise<RestoreOutcome> => {
+    if (!user || !tracksRef.current[trackId] || restoringRef.current.has(trackId)) return 'failed';
+    if (trackVersions.isPaused(trackId)) return 'conflict';
+    if (!(await settleEdits(trackId))) return trackVersions.isPaused(trackId) ? 'conflict' : 'failed';
+
+    restoringRef.current.add(trackId);
+    try {
+      const restored = await secureApi.restoreTrackVersion(trackId, versionId);
+      // No await from here on: a save that ran in between would see half of this.
+      const typed = unsavedEditForRef.current();
+      if (typed?.trackId === trackId) {
+        // Typed while the server was answering. It's neither lost nor put over the restored version.
+        conflictRef.current?.saveRefused(trackId, 'changed', typed.text, activeStepIndex(typed.track as never));
+        return 'conflict';
+      }
+      const code = takeServerCopy(trackId, restored);
+      // The user may have moved to another track meanwhile: its editor isn't ours to change.
+      if (selectedTrackRef.current === trackId) void context.handleUpdate({ id: trackId, code }, false);
+      return 'restored';
+    } catch (error: unknown) {
+      if (error instanceof VersionConflictError) {
+        if (selectedTrackRef.current === trackId) {
+          conflictRef.current?.restoreRefused(trackId);
+          return 'conflict';
+        }
+        if (!error.current) return 'conflict';
+        trackVersions.set(trackId, error.current);
+        takeServerCopy(trackId, error.current);
+        return 'changed';
+      }
+      console.error('SupabaseFileManager - restore failed:', error);
+      // The track may be gone, or the answer lost after the restore was done. This finds out.
+      restoringRef.current.delete(trackId);
+      if (selectedTrackRef.current === trackId) await conflictRef.current?.check();
+      return trackVersions.isPaused(trackId) ? 'conflict' : 'failed';
+    } finally {
+      restoringRef.current.delete(trackId);
+    }
+  };
+
+  /** Before its history is shown: is what this tab has what the server has? */
+  const syncBeforeHistory = async (trackId: string): Promise<void> => {
+    if (selectedTrackRef.current === trackId) return conflictRef.current?.check();
+    if (trackVersions.isBusy(trackId) || trackVersions.isPaused(trackId)) return;
+    const activity = trackVersions.activity(trackId);
+    const read = await readServerTrack(trackId);
+    const stale = trackVersions.activity(trackId) !== activity || trackVersions.isPaused(trackId);
+    if (read.status !== 'found' || stale || selectedTrackRef.current === trackId) return;
+    if (read.value.version === trackVersions.get(trackId)?.version) return;
+    trackVersions.set(trackId, read.value);
+    takeServerCopy(trackId, read.value);
+  };
+
+  /** A track as it is now, with what's in the editor, for comparing. */
+  const trackAsEdited = (trackId: string): Track | null => {
+    const track = tracksRef.current[trackId];
+    const edit = unsavedEditForRef.current();
+    if (!track || edit?.trackId !== trackId) return track ?? null;
+    return { ...track, ...saveFieldsFor(track as never, edit.text) } as Track;
+  };
+
+  /** Raises what the request raised. Returns the track, whose name or folder may have changed. */
+  const restoreDeletedTrack = async (trackId: string): Promise<Track> => {
+    const { track } = await secureApi.restoreDeletedTrack(trackId);
+    if (selectedTrackRef.current === trackId && tracksRef.current[trackId]) {
+      // Deleted elsewhere, and still open here with whatever was typed: that stays.
+      conflictRef.current?.restoredFromTrash(trackId);
+      await conflictRef.current?.check();
+      return track;
+    }
+    const isPaused = trackVersions.isPaused(trackId);
+    trackVersions.forget(trackId);
+    if (isPaused) trackVersions.pause(trackId);
+    const local = ingestLoaded([track])[trackId];
+    tracksRef.current = { ...tracksRef.current, [trackId]: local };
+    setTracks((prev) => ({ ...prev, [trackId]: local }));
+    tracksActions.addTrack(local);
+    conflictRef.current?.restoredFromTrash(trackId);
+    return track;
+  };
 
   // If not authenticated, return minimal state with no-op functions
   if (!user) {
@@ -2047,6 +2312,15 @@ export function useSupabaseFileManager(
     updateFolder: readOnly ? asyncNoopVoid : updateFolder,
     deleteTrack: readOnly ? asyncNoopFalse : deleteTrack,
     deleteAllTracks: readOnly ? asyncNoopFalse : deleteAllTracks,
+    deleteFolderTree: readOnly ? asyncNoopNull : deleteFolderTree,
+    /** The latest copy of a track, for a caller that waited for something since it was given one. */
+    getOpenTrackId: () => selectedTrackRef.current,
+    getTrack: (trackId: string): Track | undefined => tracksRef.current[trackId],
+
+    // Spec 034. Absent in the read-only view, which shows neither history nor trash.
+    trackHistory: readOnly
+      ? undefined
+      : { sync: syncBeforeHistory, now: trackAsEdited, restore: restoreVersion, restoreDeleted: restoreDeletedTrack },
     loadDataFromSupabase: readOnly ? asyncNoopVoid : loadDataFromSupabase,
     refreshFromSupabase: readOnly ? asyncNoopVoid : refreshFromSupabase,
 

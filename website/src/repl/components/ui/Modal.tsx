@@ -7,7 +7,7 @@ interface ModalProps {
   onClose: () => void;
   title: string;
   children: React.ReactNode;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'sm' | 'md' | 'lg' | 'xl';
 }
 
 export function Modal({ isOpen, onClose, title, children, size = 'md' }: ModalProps) {
@@ -35,6 +35,7 @@ export function Modal({ isOpen, onClose, title, children, size = 'md' }: ModalPr
     sm: 'max-w-md',
     md: 'max-w-lg',
     lg: 'max-w-2xl',
+    xl: 'max-w-5xl',
   };
 
   return createPortal(
@@ -47,7 +48,7 @@ export function Modal({ isOpen, onClose, title, children, size = 'md' }: ModalPr
 
       {/* Modal - theme-aware styling */}
       <div
-        className={`relative bg-background border border-lineHighlight rounded-lg shadow-xl dark:shadow-2xl ${sizeClasses[size]} w-full mx-4 animate-[scaleIn_0.2s_ease-out]`}
+        className={`relative bg-background border border-lineHighlight rounded-lg shadow-xl dark:shadow-2xl ${sizeClasses[size]} w-full min-w-0 mx-4 animate-[scaleIn_0.2s_ease-out]`}
       >
         {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-lineHighlight">

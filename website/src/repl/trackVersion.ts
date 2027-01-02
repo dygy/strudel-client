@@ -84,6 +84,7 @@ export function createTrackVersions() {
   const queues = new Map<string, Promise<unknown>>();
   const inFlight = new Map<string, number>();
   const generations = new Map<string, number>();
+  const restores = new Map<string, number>();
   const paused = new Set<string>();
   let openTrackId: string | null = null;
   let bulkOperations = 0;
@@ -167,6 +168,16 @@ export function createTrackVersions() {
     },
     isBusy: (id: string) => (inFlight.get(id) ?? 0) > 0 || bulkOperations > 0,
 
+    /**
+     * Counts the restores of a track's older version from this tab (spec 034). A save compares it from
+     * when it was asked for to when its turn comes: text from before a restore must not be written over
+     * the restored content, and the version check can't tell, as the baseline has moved with the restore.
+     */
+    restoreCount: (id: string) => restores.get(id) ?? 0,
+    contentRestored(id: string) {
+      restores.set(id, (restores.get(id) ?? 0) + 1);
+    },
+
     /** While paused, no save for this track leaves the tab. */
     pause(id: string) {
       paused.add(id);
@@ -182,6 +193,7 @@ export function createTrackVersions() {
       queues.clear();
       inFlight.clear();
       generations.clear();
+      restores.clear();
       paused.clear();
       openTrackId = null;
       bulkOperations = 0;

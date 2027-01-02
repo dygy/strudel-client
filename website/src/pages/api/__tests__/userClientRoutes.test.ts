@@ -22,6 +22,13 @@ import { GET as foldersList } from '../folders/list';
 import { POST as folderCreate } from '../folders/create';
 import { PUT as folderUpdate } from '../folders/update';
 import { DELETE as foldersDeleteAll } from '../folders/delete-all';
+import { GET as historyList } from '../tracks/history/list';
+import { GET as historyGet } from '../tracks/history/get';
+import { POST as historyRestore } from '../tracks/history/restore';
+import { GET as trashList } from '../tracks/trash/list';
+import { POST as trashRestore } from '../tracks/trash/restore';
+import { POST as folderDeleteTree } from '../folders/delete-tree';
+import { DELETE as trashPurge } from '../tracks/trash/purge';
 import { POST as batchImport } from '../library/batch-import';
 
 vi.mock('@supabase/supabase-js', async () => {
@@ -52,6 +59,18 @@ const routes = [
     body: { folderId: 'f1', updates: { name: 'Renamed' } },
   },
   { name: 'DELETE folders/delete-all', handler: foldersDeleteAll, method: 'DELETE' },
+  { name: 'GET tracks/history/list', handler: historyList, method: 'GET', url: 'http://test/api/x?trackId=t1' },
+  { name: 'GET tracks/history/get', handler: historyGet, method: 'GET', url: 'http://test/api/x?versionId=7' },
+  {
+    name: 'POST tracks/history/restore',
+    handler: historyRestore,
+    method: 'POST',
+    body: { trackId: 't1', versionId: 7, expectedVersion: '2026-11-03T00:09:28.401191+00:00' },
+  },
+  { name: 'GET tracks/trash/list', handler: trashList, method: 'GET' },
+  { name: 'POST tracks/trash/restore', handler: trashRestore, method: 'POST', body: { trackId: 'd1' } },
+  { name: 'POST folders/delete-tree', handler: folderDeleteTree, method: 'POST', body: { folderId: 'f1' } },
+  { name: 'DELETE tracks/trash/purge', handler: trashPurge, method: 'DELETE', body: { trackId: 'd1' } },
   { name: 'POST library/batch-import', handler: batchImport, method: 'POST', body: { tracks: [{ name: 'a' }] } },
 ] as const;
 
@@ -64,6 +83,11 @@ beforeEach(() => {
   spies = ['log', 'error', 'warn'].map((m) => vi.spyOn(console, m as 'log').mockImplementation(() => {}));
   fakeState.tables.tracks = [{ id: 't1', name: 'mine', code: '', folder: null, user_id: USER.id }];
   fakeState.tables.folders = [{ id: 'f1', name: 'Mine', path: 'Mine', parent: null, user_id: USER.id }];
+  fakeState.tables.track_versions = [{ id: 7, track_id: 't1', name: 'mine', code: 'old', user_id: USER.id }];
+  fakeState.tables.deleted_tracks = [{ id: 'd1', name: 'gone', user_id: USER.id, deleted_at: '2099-01-01' }];
+  fakeState.functions.restore_track_version = () => [{ id: 't1' }];
+  fakeState.functions.delete_folder_tree = () => ({ status: 'preview' }) as never;
+  fakeState.functions.restore_deleted_track = () => [{ id: 'd1' }];
   createClientMock.mockClear();
 });
 
@@ -76,7 +100,7 @@ describe.each(routes)('$name', (route) => {
   it("queries with the anon key and the user's token, never the service-role key", async () => {
     const res = await route.handler(
       apiContext({
-        url: 'http://test/api/x',
+        url: 'url' in route ? route.url : 'http://test/api/x',
         method: route.method,
         token: TOKEN,
         body: 'body' in route ? route.body : undefined,

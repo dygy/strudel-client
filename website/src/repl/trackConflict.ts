@@ -154,7 +154,6 @@ export function createTrackConflictController(deps: TrackConflictDeps) {
   }
   const ownDraft = (trackId: string) => drafts(trackId).find((draft) => draft.tabId === deps.tabId) ?? null;
   const removeDraft = (draft: TrackDraft) => store((storage) => storage.removeItem(keyOf(draft)));
-  const removeAllDrafts = (trackId: string) => drafts(trackId).forEach(removeDraft);
   const removeOwnDraft = (trackId: string) => {
     const own = ownDraft(trackId);
     if (own) removeDraft(own);
@@ -345,6 +344,21 @@ export function createTrackConflictController(deps: TrackConflictDeps) {
       if (versions.openTrackId === id) raise(id, kind);
     },
 
+    /**
+     * Restoring an older version was refused: the server holds something this tab hasn't seen (spec 034).
+     * Nothing was being written, so only text that was typed needs a draft. True if the notice is up.
+     */
+    restoreRefused(id: string): boolean {
+      if (versions.openTrackId !== id) return false;
+      if (!onTrack(id)) raiseKeepingText(id, 'changed');
+      return true;
+    },
+
+    /** Back from the trash while its "no longer exists" notice was up: now there is a version to load. */
+    restoredFromTrash(id: string) {
+      if (onTrack(id) && current()?.kind === 'deleted') patch(id, { kind: 'changed', failed: false });
+    },
+
     /** A save that didn't leave the tab because of the conflict. Unload ends up here too. */
     savePaused(id: string, text: string) {
       const own = ownDraft(id);
@@ -502,9 +516,12 @@ export function createTrackConflictController(deps: TrackConflictDeps) {
       deps.removeLocal(state.trackId);
     },
 
-    /** The user deleted this track: its drafts go with it. */
-    trackDeletedHere(id: string) {
-      removeAllDrafts(id);
+    /**
+     * The user deleted this track. `held` is what the server had of it, now in the trash, so drafts of
+     * that go. Any other draft is the only copy of its text: it stays, and is offered as an orphan.
+     */
+    trackDeletedHere(id: string, held: ServerTrack | undefined) {
+      for (const draft of drafts(id)) if (held && onServer(draft, held)) removeDraft(draft);
       versions.forget(id);
       close(id);
     },

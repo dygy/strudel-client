@@ -242,13 +242,13 @@ describe('what the page tells the user before they allow', () => {
     expect(text()).toContain('client.test');
   });
 
-  it('lists everything it will be able to do, including permanent deletion', async () => {
+  it('lists everything it will be able to do, including deletion', async () => {
     await open('/oauth/consent/?authorization_id=auth-1');
     const items = [...container!.querySelectorAll('li')].map((li) => li.textContent);
     expect(items).toEqual([
       'Read and search your tracks and folders',
       'Create, change, rename and move your tracks and folders',
-      'Permanently delete tracks, steps and empty folders. Deleted tracks cannot be restored.',
+      'Delete tracks, steps and empty folders. Deleted tracks stay in your trash for 30 days.',
       'Control a Strudel tab, only in a tab where you turn that on',
     ]);
   });

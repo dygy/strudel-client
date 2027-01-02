@@ -54,6 +54,35 @@ export interface User {
   };
 }
 
+/** A kept version of a track, as the history list shows it (spec 034). */
+export interface TrackVersionInfo {
+  id: number;
+  name: string;
+  savedAt: string;
+  isMultitrack: boolean;
+}
+
+export interface TrackVersionContent extends TrackVersionInfo {
+  code: string;
+  steps: any[];
+  activeStep: number;
+}
+
+/** A track in the trash. */
+export interface DeletedTrack {
+  id: string;
+  name: string;
+  folder: string | null;
+  deletedAt: string;
+}
+
+/** What a folder holds, itself included, and what became of deleting it. 'changed': nothing was deleted. */
+export interface FolderTree {
+  status: 'preview' | 'deleted' | 'changed';
+  folders: Array<{ id: string; name: string }>;
+  tracks: Array<{ id: string; name: string }>;
+}
+
 /** A refused request. The message is what callers always got; status and body are for those who ask. */
 export class ApiError extends Error {
   constructor(
@@ -216,8 +245,13 @@ class SecureApiClient {
     if (force) {
       return trackVersions.serialize(trackId, () => this.sendTrackUpdate(trackId, updates));
     }
+    const restoreCount = trackVersions.restoreCount(trackId);
     return trackVersions.serialize(trackId, async () => {
       if (trackVersions.isPaused(trackId)) throw new VersionConflictError(trackId, null);
+      // Asked for before a restore that has run since: this text is from before it (spec 034).
+      if (trackVersions.restoreCount(trackId) !== restoreCount) {
+        throw new VersionConflictError(trackId, trackVersions.get(trackId) ?? null);
+      }
 
       // At most one retry: after a conflict that turned out to change no content.
       for (let attempt = 0; ; attempt++) {
@@ -321,9 +355,81 @@ class SecureApiClient {
     );
   }
 
+  // History and trash (spec 034)
+  async getTrackHistory(trackId: string): Promise<{ versions: TrackVersionInfo[] }> {
+    return this.request(`/tracks/history/list?trackId=${encodeURIComponent(trackId)}`);
+  }
+
+  async getTrackVersion(versionId: number): Promise<{ version: TrackVersionContent }> {
+    return this.request(`/tracks/history/get?versionId=${versionId}`);
+  }
+
+  /**
+   * Puts an older version of a track back. In the same queue as its saves, so it names the version the
+   * last of them made, and a save queued behind it is refused instead of undoing it. Raises
+   * VersionConflictError when the server holds content this tab hasn't seen; nothing is written then.
+   */
+  async restoreTrackVersion(trackId: string, versionId: number): Promise<ServerTrack> {
+    return trackVersions.serialize(trackId, async () => {
+      if (trackVersions.isPaused(trackId)) throw new VersionConflictError(trackId, null);
+      for (let attempt = 0; ; attempt++) {
+        const baseline = trackVersions.get(trackId);
+        // Every loaded track has one. Without it there's no saying what this would replace.
+        if (!baseline) throw new Error('No known version of this track');
+        try {
+          const result = await this.request('/tracks/history/restore', {
+            method: 'POST',
+            body: JSON.stringify({ trackId, versionId, expectedVersion: baseline.version }),
+          });
+          const restored = serverTrackFromRow(result.track);
+          if (!restored) throw new Error('Unreadable answer to a restore');
+          trackVersions.set(trackId, restored);
+          trackVersions.contentRestored(trackId);
+          return restored;
+        } catch (error: unknown) {
+          if (!(error instanceof ApiError) || error.status !== 409 || error.data.code !== 'version_conflict') {
+            throw error;
+          }
+          const current = serverTrackFromRow(error.data.current);
+          // Only the version moved (a folder move or a rename): restore on top of it, once.
+          if (attempt === 0 && current && sameContent(baseline, current)) {
+            trackVersions.set(trackId, current);
+            continue;
+          }
+          throw new VersionConflictError(trackId, current);
+        }
+      }
+    });
+  }
+
+  async getTrash(): Promise<{ tracks: DeletedTrack[] }> {
+    return this.request('/tracks/trash/list');
+  }
+
+  async restoreDeletedTrack(trackId: string): Promise<{ track: Track }> {
+    return trackVersions.serialize(trackId, () =>
+      this.request('/tracks/trash/restore', { method: 'POST', body: JSON.stringify({ trackId }) }),
+    );
+  }
+
+  /** For good, with its history: one track, or everything in the trash. */
+  async purgeTrash(what: { trackId: string } | { all: true }): Promise<{ deleted: number }> {
+    return this.request('/tracks/trash/purge', { method: 'DELETE', body: JSON.stringify(what) });
+  }
+
   // Folders
   async getFolders(): Promise<{ folders: Folder[] }> {
     return this.request('/folders/list');
+  }
+
+  /**
+   * A folder with everything in it. Without `expected` it only says what's inside; with it, deletes if
+   * that's still exactly what's there. In bulk: a check of the open track must not take this for news.
+   */
+  async deleteFolderTree(folderId: string, expected?: { folders: string[]; tracks: string[] }): Promise<FolderTree> {
+    const send = () =>
+      this.request('/folders/delete-tree', { method: 'POST', body: JSON.stringify({ folderId, expected }) });
+    return expected ? trackVersions.bulk(send) : send();
   }
 
   async deleteAllFolders(): Promise<{ success: boolean }> {

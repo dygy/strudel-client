@@ -21,6 +21,8 @@ import {
 import { validateTrackName, generateUniqueTrackName } from '@src/lib/trackValidation';
 import { followedTrackUrl, resolveTrackFolder, trackNameClashes } from '@src/lib/trackRename';
 import { stepFileNames } from '@src/lib/multitrackZip';
+import type { FolderTree } from '@src/lib/secureApi';
+import type { FolderContents } from './useSupabaseFileManager';
 import { trackVersions } from '../../../trackVersion';
 import type { Track, TrackStep, Folder } from '../types/fileManager';
 
@@ -38,6 +40,7 @@ interface UseFileManagerOperationsProps {
   renamingStep: { trackId: string; stepIndex: number } | null;
   renameValue: string;
   folderToDelete: string | null;
+  folderContents: FolderContents;
   setTracks: (tracks: Record<string, Track> | ((prev: Record<string, Track>) => Record<string, Track>)) => void;
   setFolders: (folders: Record<string, Folder> | ((prev: Record<string, Folder>) => Record<string, Folder>)) => void;
   setSelectedTrack: (trackId: string | null) => void;
@@ -53,7 +56,7 @@ interface UseFileManagerOperationsProps {
   setShowDeleteModal: (show: boolean) => void;
   setFolderToDelete: (folderPath: string | null) => void;
   setShowDeleteFolderModal: (show: boolean) => void;
-  setFolderContents: (contents: { subfolders: string[]; tracks: string[] }) => void;
+  setFolderContents: (contents: FolderContents) => void;
   setRenamingTrack: (trackId: string | null) => void;
   setRenamingFolder: (folderPath: string | null) => void;
   setRenamingStep: (step: { trackId: string; stepIndex: number } | null) => void;
@@ -66,6 +69,14 @@ interface UseFileManagerOperationsProps {
   t: (key: string, options?: Record<string, unknown>) => string;
   // API functions
   deleteTrack?: (trackId: string) => Promise<boolean>;
+  /** What's in a folder, or deletes exactly that: see useSupabaseFileManager. */
+  deleteFolderTree?: (
+    folderId: string,
+    expected?: { folders: string[]; tracks: string[] },
+  ) => Promise<FolderTree | null>;
+  /** The track in the editor now, for a caller that waited for something. */
+  getOpenTrackId?: () => string | null;
+  getTrack?: (trackId: string) => Track | undefined;
   /** A step change that reaches the server: see useSupabaseFileManager. */
   applyStepChange?: (
     trackId: string,
@@ -128,6 +139,7 @@ export function useFileManagerOperations({
   renamingStep,
   renameValue,
   folderToDelete,
+  folderContents,
   setTracks,
   setFolders,
   setSelectedTrack,
@@ -155,6 +167,9 @@ export function useFileManagerOperations({
   context,
   t,
   deleteTrack: deleteTrackAPI,
+  deleteFolderTree,
+  getOpenTrackId,
+  getTrack,
   applyStepChange,
   updateFolder: updateFolderAPI,
   refreshFromSupabase,
@@ -231,20 +246,25 @@ export function useFileManagerOperations({
   );
 
   const handleTrackSelect = useCallback(
-    async (track: Track) => {
+    async (picked: Track) => {
+      let track = picked;
       console.log('FileManager - handleTrackSelect called for:', track.name);
 
       // Already open: pressing it (a multitrack's row also expands its steps) must not put the last
       // saved text back over what's been typed.
-      if (selectedTrack === track.id) return;
+      const openId = getOpenTrackId ? getOpenTrackId() : selectedTrack;
+      if (openId === track.id) return;
 
       // Clear step selection when selecting a regular track
       setSelectedStepTrack(null);
 
       // Save current track before switching if autosave is enabled
-      if (selectedTrack && selectedTrack !== track.id) {
-        console.log('FileManager - force saving current track before switching:', tracks[selectedTrack]?.name);
+      if (openId) {
+        console.log('FileManager - force saving current track before switching:', tracks[openId]?.name);
         await saveCurrentTrack(false);
+        // It may have changed during that save (an older version restored): its old text, put in the
+        // editor now, would be saved over that.
+        track = getTrack?.(track.id) ?? track;
       }
 
       // Generate the track URL path (pass folders map to convert UUIDs to paths)
@@ -330,7 +350,17 @@ export function useFileManagerOperations({
       // Load the track immediately (always needed, even in read-only mode)
       loadTrack(track);
     },
-    [selectedTrack, tracks, saveCurrentTrack, loadTrack, setSelectedStepTrack, folders, readOnly],
+    [
+      selectedTrack,
+      tracks,
+      saveCurrentTrack,
+      getTrack,
+      getOpenTrackId,
+      loadTrack,
+      setSelectedStepTrack,
+      folders,
+      readOnly,
+    ],
   );
 
   const duplicateTrack = useCallback(
@@ -370,143 +400,42 @@ export function useFileManagerOperations({
     [setTrackToDelete, setShowDeleteModal],
   );
 
+  /**
+   * The open track was deleted: opens another one. It stays open until the server has deleted it, so a
+   * refusal leaves the editor as it was.
+   */
+  const leaveDeleted = useCallback(
+    async (gone: Set<string>, wasShown: boolean) => {
+      const openId = getOpenTrackId ? getOpenTrackId() : selectedTrack;
+      if (openId ? !gone.has(openId) : !wasShown) return;
+      const next = Object.keys(tracks)
+        .filter((id) => !gone.has(id))
+        .map((id) => (getTrack ? getTrack(id) : tracks[id]))
+        .find((track) => track !== undefined);
+      if (next) return handleTrackSelect(next);
+
+      setSelectedTrack(null);
+      context.editorRef?.current?.setCode?.('');
+      window.history.pushState({}, '', '/repl');
+      document.title = 'Strudel REPL';
+      setTimeout(() => window.dispatchEvent(new CustomEvent('strudel-all-tracks-deleted')), 100);
+    },
+    [tracks, selectedTrack, getOpenTrackId, getTrack, handleTrackSelect, setSelectedTrack, context],
+  );
+
   const confirmDelete = useCallback(async () => {
-    if (!tracks || !setTracks || !trackToDeleteId) return;
-
-    const trackToDelete = tracks[trackToDeleteId];
-    if (!trackToDelete || isDeletingTrackRef.current) {
-      console.log('FileManager - confirmDelete called but already deleting or no track to delete');
-      return;
-    }
-
+    const track = trackToDeleteId ? tracks[trackToDeleteId] : undefined;
+    if (!track || !deleteTrackAPI || isDeletingTrackRef.current) return;
     isDeletingTrackRef.current = true;
-
-    const trackName = trackToDelete.name;
-
-    // Check if we're deleting the currently viewed track (from URL)
-    const currentPath = window.location.pathname;
-    const trackUrl = generateTrackUrlPath(trackToDelete.name, trackToDelete.folder, folders);
-    const isDeletingCurrentUrlTrack = currentPath === trackUrl;
-
-    console.log('FileManager - STARTING deletion process for track:', trackName, 'ID:', trackToDelete.id);
-    console.log('FileManager - Current URL:', currentPath);
-    console.log('FileManager - Track being deleted URL:', trackUrl);
-    console.log('FileManager - URLs match (deleting current track):', isDeletingCurrentUrlTrack);
-    console.log('FileManager - Track folder:', trackToDelete.folder);
-
-    const performDeletion = async () => {
-      console.log('FileManager - PERFORMING actual deletion of track:', trackToDelete.id);
-
-      // Call the API to delete from database if available
-      if (deleteTrackAPI) {
-        try {
-          const success = await deleteTrackAPI(trackToDelete.id);
-          if (!success) {
-            console.error('FileManager - API deletion failed');
-            toastActions.error(t('files:errors.deleteFailed'));
-            isDeletingTrackRef.current = false;
-            return;
-          }
-          console.log('FileManager - API deletion successful');
-        } catch (error) {
-          console.error('FileManager - API deletion error:', error);
-          toastActions.error(t('files:errors.deleteFailed'));
-          isDeletingTrackRef.current = false;
-          return;
-        }
-      }
-
-      // Update local state
-      setTracks((prev) => {
-        const newTracks = { ...prev };
-        const wasDeleted = delete newTracks[trackToDelete.id];
-        console.log('FileManager - local state deletion successful:', wasDeleted);
-        return newTracks;
-      });
-
-      // CRITICAL: Also update the global tracks store so ReplEditor can see the change
-      tracksActions.removeTrack(trackToDelete.id);
-      console.log('FileManager - global store updated, track removed:', trackToDelete.id);
-
-      setTrackToDelete(null);
+    try {
+      const url = generateTrackUrlPath(track.name, track.folder, folders);
+      const wasShown = selectedTrack === track.id || window.location.pathname === url;
+      // If it's refused, deleteTrack has already said why.
+      if (await deleteTrackAPI(track.id)) await leaveDeleted(new Set([track.id]), wasShown);
+    } finally {
       isDeletingTrackRef.current = false;
-      toastActions.success(t('files:trackDeleted'));
-    };
-
-    if (isDeletingCurrentUrlTrack) {
-      const remainingTrackIds = Object.keys(tracks).filter((id) => id !== trackToDelete.id);
-
-      if (remainingTrackIds.length > 0) {
-        const nextTrackId = remainingTrackIds[0];
-        const nextTrack = tracks[nextTrackId];
-        console.log('FileManager - switching to next track before deletion:', nextTrack.name, 'ID:', nextTrackId);
-
-        // Use smooth client-side navigation (no page reload)
-        const trackUrl = generateTrackUrlPath(nextTrack.name, nextTrack.folder, folders);
-        console.log('FileManager - smooth navigation to next track:', nextTrack.name, 'URL:', trackUrl);
-
-        // CRITICAL: Update activePattern (strip /repl/ prefix)
-        const trackPath = trackUrl.replace('/repl/', '');
-        setActivePattern(trackPath);
-
-        // Use history API for smooth navigation
-        window.history.pushState({ trackId: nextTrack.id, trackName: nextTrack.name }, '', trackUrl);
-
-        // Update document title
-        document.title = `Strudel REPL - ${nextTrack.name}`;
-
-        // Dispatch custom event to update the page content
-        window.dispatchEvent(
-          new CustomEvent('strudel-navigate-track', {
-            detail: { track: nextTrack, url: trackUrl },
-          }),
-        );
-
-        // Load the next track
-        loadTrack(nextTrack);
-
-        // Perform deletion after navigation
-        setTimeout(async () => {
-          await performDeletion();
-        }, 100);
-      } else {
-        console.log('FileManager - no tracks left, navigating to main repl');
-
-        // Use smooth navigation to main repl
-        window.history.pushState({}, '', '/repl');
-        document.title = 'Strudel REPL';
-
-        // Clear editor
-        setSelectedTrack(null);
-        if (context.editorRef?.current?.setCode) {
-          context.editorRef.current.setCode('');
-        }
-
-        // Perform deletion
-        await performDeletion();
-
-        // Dispatch event
-        setTimeout(() => {
-          window.dispatchEvent(new CustomEvent('strudel-all-tracks-deleted'));
-        }, 100);
-      }
-    } else {
-      console.log('FileManager - deleting non-current track, no navigation needed');
-      await performDeletion();
     }
-  }, [
-    tracks,
-    setTracks,
-    trackToDeleteId,
-    isDeletingTrackRef,
-    setTrackToDelete,
-    loadTrack,
-    setSelectedTrack,
-    context,
-    t,
-    deleteTrackAPI,
-    folders,
-  ]);
+  }, [tracks, folders, trackToDeleteId, selectedTrack, isDeletingTrackRef, deleteTrackAPI, leaveDeleted]);
 
   const cancelCreate = useCallback(() => {
     setIsCreating(false);
@@ -1247,137 +1176,55 @@ export function useFileManagerOperations({
     [tracks, folders, t],
   );
 
-  const deleteFolder = useCallback(
-    (folderPath: string) => {
-      console.log('FileManager - deleteFolder called for:', folderPath);
-
-      // Get folder contents
-      const subfolders = Object.values(folders)
-        .filter((f) => f.parent === folderPath || f.path.startsWith(folderPath + '/'))
-        .map((f) => f.name);
-
-      const folderTracks = Object.values(tracks)
-        .filter((t) => t.folder === folderPath || (t.folder && t.folder.startsWith(folderPath + '/')))
-        .map((t) => t.name);
-
-      if (subfolders.length > 0 || folderTracks.length > 0) {
-        setFolderToDelete(folderPath);
-        setFolderContents({ subfolders, tracks: folderTracks });
-        setShowDeleteFolderModal(true);
-        return;
-      }
-
-      // Empty folder - delete immediately
-      performFolderDeletion(folderPath);
+  const askAboutFolder = useCallback(
+    (folderId: string, tree: FolderTree) => {
+      setFolderToDelete(folderId);
+      setFolderContents({ folders: tree.folders, tracks: tree.tracks, changed: tree.status === 'changed' });
+      setShowDeleteFolderModal(true);
     },
-    [folders, tracks, setFolderToDelete, setFolderContents, setShowDeleteFolderModal],
+    [setFolderToDelete, setFolderContents, setShowDeleteFolderModal],
   );
 
+  /** Deletes the folder if it holds exactly this. If it doesn't any more, asks again about what it holds. */
   const performFolderDeletion = useCallback(
-    (folderPath: string) => {
-      // Prevent multiple deletions of the same folder
-      if (isDeletingFolderRef.current.has(folderPath)) {
-        console.log('FileManager - folder deletion already in progress for:', folderPath);
-        return;
+    async (folderId: string, contents: Pick<FolderTree, 'folders' | 'tracks'>) => {
+      if (!deleteFolderTree || isDeletingFolderRef.current.has(folderId)) return;
+      isDeletingFolderRef.current.add(folderId);
+      try {
+        const ids = (items: Array<{ id: string }>) => items.map((item) => item.id);
+        const trackIds = ids(contents.tracks);
+        const wasShown = selectedTrack !== null && trackIds.includes(selectedTrack);
+        const tree = await deleteFolderTree(folderId, { folders: ids(contents.folders), tracks: trackIds });
+        // Otherwise deleteFolderTree has already said why.
+        if (tree?.status === 'changed') askAboutFolder(folderId, tree);
+        if (tree?.status !== 'deleted') return;
+        toastActions.success(t('files:folderDeleted'));
+        await leaveDeleted(new Set(ids(tree.tracks)), wasShown);
+      } finally {
+        isDeletingFolderRef.current.delete(folderId);
       }
-
-      isDeletingFolderRef.current.add(folderPath);
-
-      console.log('FileManager - STARTING folder deletion for path:', folderPath);
-
-      // Get all items that will be deleted
-      const foldersToDelete = Object.entries(folders)
-        .filter(([key, folder]) => {
-          return (
-            key === folderPath ||
-            folder.path === folderPath ||
-            folder.path.startsWith(folderPath + '/') ||
-            key.startsWith(folderPath + '/')
-          );
-        })
-        .map(([key]) => key);
-
-      const tracksToDelete = Object.values(tracks).filter(
-        (track) => track.folder === folderPath || (track.folder && track.folder.startsWith(folderPath + '/')),
-      );
-
-      // Check if the currently selected track will be deleted
-      const selectedTrackWillBeDeleted = selectedTrack && tracksToDelete.some((track) => track.id === selectedTrack);
-
-      if (selectedTrackWillBeDeleted) {
-        console.log('FileManager - selected track will be deleted, switching to another track');
-
-        const remainingTracks = Object.values(tracks).filter(
-          (track) => !tracksToDelete.some((deletedTrack) => deletedTrack.id === track.id),
-        );
-
-        if (remainingTracks.length > 0) {
-          const nextTrack = remainingTracks[0];
-          console.log('FileManager - switching to safe track before folder deletion:', nextTrack.name);
-          loadTrack(nextTrack);
-        } else {
-          console.log('FileManager - no tracks left after folder deletion, clearing selection');
-          setSelectedTrack(null);
-
-          if (context.editorRef?.current?.setCode) {
-            context.editorRef.current.setCode('');
-          }
-
-          setTimeout(() => {
-            window.dispatchEvent(new CustomEvent('strudel-all-tracks-deleted'));
-          }, 100);
-        }
-      }
-
-      // Update folders state
-      setFolders((prev) => {
-        const newFolders = { ...prev };
-        foldersToDelete.forEach((key) => {
-          delete newFolders[key];
-        });
-        return newFolders;
-      });
-
-      // Update tracks state
-      if (tracksToDelete.length > 0) {
-        setTracks((prev) => {
-          const newTracks = { ...prev };
-          tracksToDelete.forEach((track) => {
-            delete newTracks[track.id];
-          });
-          return newTracks;
-        });
-      }
-
-      toastActions.success(t('files:folderDeleted'));
-
-      // Clean up the deletion tracking after a short delay
-      setTimeout(() => {
-        isDeletingFolderRef.current.delete(folderPath);
-      }, 1000);
     },
-    [
-      folders,
-      tracks,
-      selectedTrack,
-      isDeletingFolderRef,
-      setFolders,
-      setTracks,
-      setSelectedTrack,
-      loadTrack,
-      context,
-      t,
-    ],
+    [selectedTrack, isDeletingFolderRef, deleteFolderTree, askAboutFolder, leaveDeleted, t],
+  );
+
+  const deleteFolder = useCallback(
+    async (key: string) => {
+      const folderId = findFolderByPathOrId(folders, key)?.id;
+      if (!folderId || !deleteFolderTree || isDeletingFolderRef.current.has(folderId)) return;
+      // What the server has, not this list: it may have changed in another tab.
+      const tree = await deleteFolderTree(folderId);
+      if (!tree) return;
+      // Only itself: nothing to ask about.
+      if (tree.folders.length === 1 && tree.tracks.length === 0) return performFolderDeletion(folderId, tree);
+      askAboutFolder(folderId, tree);
+    },
+    [folders, isDeletingFolderRef, deleteFolderTree, performFolderDeletion, askAboutFolder],
   );
 
   const confirmFolderDelete = useCallback(() => {
-    if (folderToDelete) {
-      performFolderDeletion(folderToDelete);
-      setShowDeleteFolderModal(false);
-      setFolderToDelete(null);
-      setFolderContents({ subfolders: [], tracks: [] });
-    }
-  }, [folderToDelete, performFolderDeletion, setShowDeleteFolderModal, setFolderToDelete, setFolderContents]);
+    if (folderToDelete) void performFolderDeletion(folderToDelete, folderContents);
+    setShowDeleteFolderModal(false);
+  }, [folderToDelete, folderContents, performFolderDeletion, setShowDeleteFolderModal]);
 
   const deleteAllTracks = useCallback(() => {
     const trackIds = Object.keys(tracks);
